@@ -148,6 +148,13 @@ void waitForNextFrame(void) //maybe WaitForTick
   if (nextFrameTime > FRAMETIMING_PORT_MAX_CATCHUP) {
     nextFrameTime = FRAMETIMING_PORT_MAX_CATCHUP;
   }
+  /* Netplay (port/src/netplay.c): every frame is exactly one simulation step,
+   * as in the game's own demo playback, so a slow PC slows the match instead
+   * of stepping time differently from the others. Inert unless netplay is on. */
+  {
+    extern int netplayFixedStep(void);
+    if (netplayFixedStep()) nextFrameTime = 1;
+  }
 #endif
 
   updateFrameCounters(nextFrameTime);

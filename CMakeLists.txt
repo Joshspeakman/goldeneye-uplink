@@ -519,6 +519,10 @@ if(NOT EXTRA_LIBRARIES)
   endif()
 endif()
 list(APPEND LIBS "${EXTRA_LIBRARIES}")
+# Netplay sockets (port/src/netsock.c).
+if(WIN32)
+  list(APPEND LIBS ws2_32)
+endif()
 
 # ----------------------------------------------------------------------------
 # Sources

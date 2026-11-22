@@ -53,6 +53,8 @@
 #include "fs.h"
 #include "romdata.h"
 #include "watchsettings.h"
+#include "netprobe.h"
+#include "netplay.h"
 #include "crash.h"
 
 #if defined(PLATFORM_WINDOWS)
@@ -738,7 +740,11 @@ s32 osRecvMesg(OSMesgQueue *mq, OSMesg *msg, s32 flag)
     /* gfxFrameMsgQ is consumed only by boss.c's game thread. Apply queued
      * F10 watch edits there, after releasing the OS queue lock; the SDL
      * input/scheduler and render threads never touch GE watch/save state. */
-    if (mq == &gfxFrameMsgQ) watchSettingsGameTick();
+    if (mq == &gfxFrameMsgQ) {
+        watchSettingsGameTick();
+        netplayGameTick();   /* input-sync netplay: keep the playback hook installed */
+        netProbeTick();   /* netplay groundwork: GE_NETPROBE state trace, inert unset */
+    }
     return 0;
 }
 
@@ -1141,6 +1147,14 @@ s32 osContStartQuery(OSMesgQueue *mq)
 void osContGetQuery(OSContStatus *status)
 {
     memcpy(status, g_contStatus, sizeof(g_contStatus));
+}
+
+/* Netplay: the pad poll's latest snapshot, for the game thread. A torn read
+ * across the poll is harmless: it only ever feeds the local player's own
+ * input, which is then sent to every PC as one value. */
+void portContLatest(OSContPad *out)
+{
+    memcpy(out, g_contPad, sizeof(g_contPad));
 }
 
 void osContGetReadData(OSContPad *pad)
