@@ -57,6 +57,16 @@
 #include "envflag.h"   /* cached getenv for hot-path probes */
 #ifdef PORT
 #include "hudaspect.h"   /* D335 HUD alignment under native widescreen */
+
+/* Netplay own-screen view (port/src/netplay.c): every player's view is the
+ * whole screen, as in a solo game, instead of a split-screen quarter. The
+ * four viewport functions below skip their multiplayer layout while it is on. */
+#ifdef PORT
+extern int netplayOwnScreen(void);
+#define MP_SPLIT_VIEW() (!netplayOwnScreen())
+#else
+#define MP_SPLIT_VIEW() 1
+#endif
 #endif
 #endif
 
@@ -7908,7 +7918,7 @@ s16 getHeight330or240(void)
 
 s16 bondviewGetCurrentPlayerViewportWidth(void)
 {
-    if (getPlayerCount() >= 3)
+    if (getPlayerCount() >= 3 && MP_SPLIT_VIEW())
     {
         return VIEWPORT_WIDTH_4P;
     }
@@ -7933,7 +7943,7 @@ s16 bondviewGetCurrentPlayerViewportWidth(void)
 
 s16 get_curplayer_viewport_ulx(void)
 {
-    if (2 < getPlayerCount())
+    if (2 < getPlayerCount() && MP_SPLIT_VIEW())
     {
         if ((get_cur_playernum() == 1) || (get_cur_playernum() == 3))
         {
@@ -7954,7 +7964,7 @@ s16 bondviewGetCurrentPlayerViewportHeight(void)
 {
     f32 t;
 
-    if (getPlayerCount() >= 2)
+    if (getPlayerCount() >= 2 && MP_SPLIT_VIEW())
     {
         return VIEWPORT_HEIGHT_4P;
     }
@@ -8000,7 +8010,7 @@ s16 bondviewGetCurrentPlayerViewportUly(void)
 {
     f32 t;
 
-    if (getPlayerCount() == 2)
+    if (getPlayerCount() == 2 && MP_SPLIT_VIEW())
     {
         if (get_cur_playernum() == 0)
         {
@@ -8014,7 +8024,7 @@ s16 bondviewGetCurrentPlayerViewportUly(void)
         return VIEWPORT_ULY_2P_PLAYER_2;
     }
 
-    if (getPlayerCount() >= 3)
+    if (getPlayerCount() >= 3 && MP_SPLIT_VIEW())
     {
         if (get_cur_playernum() < 2)
         {

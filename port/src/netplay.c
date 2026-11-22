@@ -161,6 +161,36 @@ int netplayActive(void)
     return s_mode == 1;
 }
 
+/* Own-screen view: this PC shows one player full screen instead of the split
+ * screen. On for a hosted or joined match (the local player), or forced for
+ * testing with GE_NETVIEW=<player 1-4>, which works without any network. */
+static int s_viewEnv = -2;    /* -2 = unchecked, -1 = unset, else the slot */
+
+static int viewSlot(void)
+{
+    if (s_viewEnv == -2) {
+        const char *v = getenv("GE_NETVIEW");
+        s_viewEnv = -1;
+        if (v && v[0] >= '1' && v[0] <= '4') s_viewEnv = v[0] - '1';
+    }
+    if (s_viewEnv >= 0) return s_viewEnv;
+    if (netplayActive() && s_role != ROLE_OFFLINE) return s_mySlot;
+    return -1;
+}
+
+/* bondview2.c: 1 = lay every player's view out as the whole screen. */
+int netplayOwnScreen(void)
+{
+    return viewSlot() >= 0;
+}
+
+/* lv.c: 1 = process this player's pass but do not show it. */
+int netplayHidesPlayer(int playernum)
+{
+    int v = viewSlot();
+    return v >= 0 && playernum != v;
+}
+
 /* frametiming.c: 1 = this frame advances the simulation by exactly one step. */
 int netplayFixedStep(void)
 {

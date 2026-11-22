@@ -806,6 +806,12 @@ Gfx* lvlRender(Gfx* DL)
         for(i = 0; i < pcount; i++)
         {
             set_cur_player(get_nth_player_from_shuffled(i));
+#ifdef PORT
+            /* Netplay own-screen view: every player's pass still runs (the world
+             * updates inside it), but only this PC's player is drawn. The other
+             * passes' display-list output is dropped at the end of the pass. */
+            Gfx *netPassStart = DL;
+#endif
 
             viSetViewSize(g_CurrentPlayer->viewx, g_CurrentPlayer->viewy);
             viSetViewPosition(g_CurrentPlayer->viewleft, g_CurrentPlayer->viewtop);
@@ -936,6 +942,12 @@ Gfx* lvlRender(Gfx* DL)
             }
 
             DL = mp_watch_menu_display(DL);
+#ifdef PORT
+            {
+                extern int netplayHidesPlayer(int playernum);
+                if (netplayHidesPlayer(get_cur_playernum())) DL = netPassStart;
+            }
+#endif
         }
     }
 
