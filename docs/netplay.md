@@ -40,6 +40,14 @@ who is gone for 12 seconds is dropped and their character stands still.
 The games compare a checksum of the match every half second. If they ever differ the log says `DESYNC`, and the
 room says so after the match: that means the builds or game files are not the same, or there is a bug.
 
+## Setting up another PC
+
+`GoldenEye-007-Netplay-Setup.exe` (built by `tools_pc/installer/build_setup.py` from a working install) is one
+file: no administrator rights, no registry. It unpacks the game and launcher into a folder of your choice, copies
+your own game file into it after checking it is the US version, and adds shortcuts. The game file is never inside
+the installer; put your `.z64` next to it and it is picked up by itself. Every PC set up from the same installer
+runs the same build, which the room requires.
+
 ## Running the match server yourself
 
 `tools_pc/netplay/ge7server.py` is the server (Python 3, standard library): `python ge7server.py --port 2360`.

@@ -9,6 +9,10 @@
   Linux, Steam Deck and macOS (Apple Silicon).
 </p>
 
+> **This fork: network play.** Two to four players, one per PC, each with a full screen to themselves, over a
+> local network or the internet. Guide: [docs/netplay.md](docs/netplay.md). Launcher: `tools_pc/launcher/`,
+> match server: `tools_pc/netplay/`, portable installer: `tools_pc/installer/`. Design notes: findings `FORK-N1`.
+
 The GoldenEye 007 PC Port is a native port built from the game's own
 reconstructed source code (the [GoldenEye 007 decompilation](https://github.com/n64decomp/007)),
 in the same family as the [Perfect Dark PC port](https://github.com/fgsfdsfgs/perfect_dark).
