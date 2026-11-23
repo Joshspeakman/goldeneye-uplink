@@ -106,6 +106,17 @@ def with_alpha(c: QColor, a: float) -> QColor:
     return c
 
 
+def build_identity(exe: Path) -> str:
+    """What the room compares between players: the game-code identity packaging wrote beside the program
+    (tools_pc/netplay/buildid.py: the same on Windows and macOS builds of the same code), else the program's
+    own hash (installs made before that file existed)."""
+    try:
+        text = (exe.parent / "netplay-build.txt").read_text(encoding="ascii", errors="replace").strip()[:32]
+    except OSError:
+        text = ""
+    return text or sha16(exe)
+
+
 def sha16(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -883,7 +894,7 @@ class LaunchView(QWidget):
     # ------------------------------------------------------------ hosting and joining
     def identity(self):
         rom = next(iter(sorted(self.data.glob("*.z64"))))
-        return {"name": self.name_row.text.strip() or "Player", "build": sha16(self.exe), "rom": sha16(rom)}
+        return {"name": self.name_row.text.strip() or "Player", "build": build_identity(self.exe), "rom": sha16(rom)}
 
     def relay(self):
         text = self.relay_row.text.strip() or DEFAULT_RELAY

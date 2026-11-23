@@ -819,6 +819,17 @@ set(BIN_NAME "ge007${BIN_REGION}.${TARGET_ARCH}")
 add_executable(ge007 ${SRC})
 target_link_libraries(ge007 ${LIBS})
 set_target_properties(ge007 PROPERTIES OUTPUT_NAME "${BIN_NAME}")
+# Network play: the identity a room compares between players, written beside the program on every build
+# (tools_pc/netplay/buildid.py: the commit of the game code, so Windows and macOS builds of the same code
+# match; the launcher falls back to hashing the program when the file is missing). Copy it with the program.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_custom_target(netplay_build_id ALL
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools_pc/netplay/buildid.py" "${CMAKE_SOURCE_DIR}" "$<TARGET_FILE_DIR:ge007>"
+    DEPENDS ge007
+    COMMENT "netplay build identity"
+    VERBATIM)
+endif()
 if(WIN32)
   set_target_properties(ge007 PROPERTIES WIN32_EXECUTABLE TRUE)
   # Explorer/taskbar icon: the original crosshair mark (cmake/icon/ge007.rc,
