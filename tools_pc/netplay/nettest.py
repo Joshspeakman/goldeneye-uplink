@@ -213,7 +213,7 @@ def compare(traces: dict[str, dict]) -> bool:
             print(f"  {names[0]} vs {other}: no match ticks traced ({len(base)} / {len(t)})")
             ok = False
             continue
-        last = min(max(base), max(t))
+        last = min(max(base), max(t)) - 8      # the last few ticks belong to the teardown (connections closing)
         common = [k for k in sorted(base) if k in t and k <= last]
         first = next((k for k in common if base[k] != t[k]), None)
         if first is None:

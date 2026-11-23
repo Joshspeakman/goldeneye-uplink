@@ -30,6 +30,7 @@ extern void set_cur_player_look_vertical_inverted(u32 value);
 extern int inputControlScheme(void);   /* D513: 0 Modern, 1 Original */
 extern int inputPadLookInvert(void);   /* D645 */
 extern void inputSetPadLookInvert(int v);
+extern void configSave(void);          /* config.c: the watch's Look up/down row saves the setting */
 extern void cur_player_set_aim_control(u32 value);
 extern void cur_player_set_lookahead(u32 value);
 extern void cur_player_set_sight_onscreen_control(u32 value);
@@ -647,9 +648,36 @@ void watchSettingsGameTick(void)
      * (moveData.invertPitch), so the in-game watch "Look up/down" row is
      * the player's live control again, exactly as on the N64. RAM only;
      * one int compare per tick. */
-    if (stageActive() && g_CurrentPlayer && inputControlScheme() == 0 &&
-        get_cur_player_look_vertical_inverted() != 0)
-        set_cur_player_look_vertical_inverted(0);
+    /* Fork: in the Modern scheme the watch's own Look up/down row works again,
+     * as a second switch for Controller "Invert look" (Input.PadLookInvertY).
+     * Gameplay still runs with the game's value pinned to 0, so nothing stacks.
+     * Only while the watch is up (solo) does the row hold the port setting, so
+     * it shows the real state: Reverse = Invert look off, Upright = on. A value
+     * that differs from the one written on the previous tick is the player
+     * flipping the row; it is taken over into the setting and saved. */
+    {
+        static int wsLookRowShown = -1;   /* the value written while the watch is up; -1 = watch down */
+        if (stageActive() && g_CurrentPlayer && inputControlScheme() == 0) {
+            int cur = (int)get_cur_player_look_vertical_inverted();
+            if (getPlayerCount() == 1 && !g_CurrentPlayer->outside_watch_menu) {
+                int want;
+                if (wsLookRowShown >= 0 && cur != wsLookRowShown && (cur == 0 || cur == 1)) {
+                    inputSetPadLookInvert(cur);
+                    configSave();
+                    sysLogPrintf(LOG_INFO, "watchsettings: Look up/down set to %s in the watch; Input.PadLookInvertY = %d",
+                                 cur ? "Upright" : "Reverse", cur);
+                }
+                want = inputPadLookInvert() ? 1 : 0;
+                if (cur != want) set_cur_player_look_vertical_inverted((u32)want);
+                wsLookRowShown = want;
+            } else {
+                wsLookRowShown = -1;
+                if (cur != 0) set_cur_player_look_vertical_inverted(0);
+            }
+        } else {
+            wsLookRowShown = -1;
+        }
+    }
     /* D645 (#145): in Original the F10 "Invert look" row and the watch
      * "Look up/down" row are one setting. Whichever changed since the last
      * tick wins; the game then applies it natively (C-buttons and the
