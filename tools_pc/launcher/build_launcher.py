@@ -5,7 +5,8 @@ Run with a Python that has PySide6, PyInstaller and Pillow:
     python tools_pc/launcher/build_launcher.py --out <folder>
 
 The result is <folder>/GoldenEye Launcher.exe and <folder>/launcher-files/. Copy both next to
-ge007.x86_64.exe. Nothing from the game is bundled; the icon is drawn here.
+ge007.x86_64.exe. Nothing from the game is bundled. The icon is drawn here, unless --icon-image names the
+key art (the launcher's art/hero.jpg): then the same square the window icon uses is put on the exe.
 """
 from __future__ import annotations
 
@@ -19,9 +20,17 @@ HERE = Path(__file__).resolve().parent
 NAME = "GoldenEye Launcher"
 
 
-def make_icon(path: Path):
+def make_icon(path: Path, image: Path | None = None):
     from PIL import Image, ImageDraw
     size = 256
+    if image is not None:
+        art = Image.open(image).convert("RGB")
+        w, h = art.size
+        face = art.crop((round(0.365 * w), round(0.083 * h), round(0.656 * w), round(0.602 * h)))     # ART_FACE in ge007_launcher.py
+        side = min(face.size)
+        face = face.crop((0, 0, side, side)).resize((size, size), Image.LANCZOS)
+        face.save(path, sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
+        return
     im = Image.new("RGBA", (size * 4, size * 4), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     gold, ink = (222, 178, 82, 255), (9, 9, 11, 255)
@@ -37,12 +46,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--work", default=None, help="scratch folder for the build (default: <out>/../launcher-build)")
+    ap.add_argument("--icon-image", default=None, help="the key art (art/hero.jpg) to cut the exe icon from")
     args = ap.parse_args()
     out = Path(args.out).resolve()
     work = Path(args.work).resolve() if args.work else out.parent / "launcher-build"
     work.mkdir(parents=True, exist_ok=True)
     icon = work / "launcher.ico"
-    make_icon(icon)
+    make_icon(icon, Path(args.icon_image) if args.icon_image else None)
     dist = work / "dist"
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
                     "--name", NAME, "--icon", str(icon), "--contents-directory", "launcher-files",

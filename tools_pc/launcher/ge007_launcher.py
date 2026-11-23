@@ -11,8 +11,11 @@ with a full screen to themselves:
 The lobby (who is in the room, the match options, Start) is this window; when the host starts the match every
 launcher starts its game with the match's settings and the games talk to the server (port/src/netplay.c).
 
-It sits next to the game: <folder>/ge007.x86_64.exe and <folder>/data. Everything drawn here is drawn by code;
-no art from the game is used.
+It sits next to the game: <folder>/ge007.x86_64.exe and <folder>/data.
+
+Artwork: the banner shows the game's key art and logo from <folder>/art (hero.jpg, logo.png). When they are
+missing the launcher downloads them once from the LaunchBox Games Database's image host; until then, or without
+a connection, it draws its own banner. No artwork is kept in this repository or frozen into the launcher.
 """
 from __future__ import annotations
 
@@ -24,7 +27,9 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
+import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
@@ -40,6 +45,12 @@ for extra in (HERE, HERE.parent / "netplay"):
 import ge7server  # noqa: E402
 
 GAME_EXE = "ge007.x86_64.exe"
+# GoldenEye 007 (Nintendo 64) in the LaunchBox Games Database: the fanart background and the clear logo
+ART_SOURCE = "https://images.launchbox-app.com/"
+ART_FILES = {"hero.jpg": "7014bc12-d7bb-4d65-827f-df4dd0de5618.jpg",
+             "logo.png": "f085e96a-f102-4ae1-aa32-90e34cf5c210.png"}
+ART_FACE = (0.365, 0.083, 0.656, 0.602)       # the square of the hero image used for the window icon
+ART_BANNER = (0.016, 0.055, 0.80)           # the banner's cut of the hero image: left, top, width (fractions)
 DEFAULT_RELAY = "myserver.example.org:2360"
 LAN_PORT = 2360
 CREATE_NO_WINDOW = 0x08000000
@@ -315,6 +326,12 @@ class LaunchView(QWidget):
         self.lobby_note = ""
         self.match = None                   # the start message of the match being played
         self.lan_text = ""
+        self.art_dir = root / "art"
+        self.hero = self.logo = None
+        self.art_state = "idle"             # idle | fetching | ready (set by the download thread) | done
+        self.load_art()
+        if not (self.hero and self.logo) and not os.environ.get("GE007_LAUNCHER_NO_ART_FETCH"):
+            self.fetch_art()
 
         p = self.prefs
         self.mode_row = Row("Play", [("solo", "Single Player", "The campaign and split-screen multiplayer"),
@@ -451,7 +468,49 @@ class LaunchView(QWidget):
         except OSError:
             pass
 
+    # ------------------------------------------------------------ artwork (<folder>/art)
+    def load_art(self):
+        def pixmap(name):
+            path = self.art_dir / name
+            if path.exists():
+                pix = QPixmap(str(path))
+                if pix.width() > 16:
+                    return pix
+            return None
+        self.hero, self.logo = pixmap("hero.jpg"), pixmap("logo.png")
+
+    def fetch_art(self):
+        """Download the missing artwork once, on a background thread; failures leave the drawn banner."""
+        self.art_state = "fetching"
+        folder = self.art_dir
+
+        def work():
+            try:
+                folder.mkdir(exist_ok=True)
+                for name, remote in ART_FILES.items():
+                    target = folder / name
+                    if target.exists():
+                        continue
+                    req = urllib.request.Request(ART_SOURCE + remote, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=20) as r:
+                        data = r.read(8 << 20)
+                    if len(data) > 1024:
+                        tmp = target.with_suffix(".part")
+                        tmp.write_bytes(data)
+                        os.replace(tmp, target)
+            except Exception:
+                pass
+            self.art_state = "ready"
+
+        threading.Thread(target=work, name="artwork", daemon=True).start()
+
     def _icon(self):
+        if self.hero:
+            w, h = self.hero.width(), self.hero.height()
+            face = self.hero.copy(round(ART_FACE[0] * w), round(ART_FACE[1] * h),
+                                  round((ART_FACE[2] - ART_FACE[0]) * w), round((ART_FACE[3] - ART_FACE[1]) * h))
+            return QIcon(face.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                     Qt.TransformationMode.SmoothTransformation))
         pix = QPixmap(128, 128)
         pix.fill(Qt.GlobalColor.transparent)
         p = QPainter(pix)
@@ -670,6 +729,11 @@ class LaunchView(QWidget):
         self.update()
 
     def _blink(self):
+        if self.art_state == "ready":       # the download thread finished: show what it brought
+            self.art_state = "done"
+            self.load_art()
+            self.setWindowIcon(self._icon())
+            self.update()
         if self.editing is not None:
             self.caret_on = not self.caret_on
             self.update()
@@ -1016,6 +1080,8 @@ class LaunchView(QWidget):
         g.setColorAt(0, QColor.fromRgbF(0.075, 0.078, 0.09))
         g.setColorAt(1, INK)
         p.fillRect(b, g)
+        if self.hero:                       # the key art, very faint, behind the whole page
+            self.cover(p, self.hero, b, 0.045, (0.5, 0.5))
         self.draw_banner(p, QRectF(0, 0, b.width(), self.BANNER))
         if self.view == "main":
             self.draw_main(p, b)
@@ -1225,10 +1291,49 @@ class LaunchView(QWidget):
         p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
         self.brackets(p, r.adjusted(-5, -5, 5, 5), 18, 2.5, GOLD)
 
+    def cover(self, p, img, r, opacity, focus=(0.5, 0.5)):
+        """Draw `img` filling `r`, cropped around `focus` (fractions of the image)."""
+        s = img.size()
+        sc = max(r.width() / s.width(), r.height() / s.height())
+        w, h = r.width() / sc, r.height() / sc
+        x = min(max(s.width() * focus[0] - w / 2, 0), s.width() - w)
+        y = min(max(s.height() * focus[1] - h / 2, 0), s.height() - h)
+        p.setOpacity(opacity)
+        p.drawPixmap(r, img, QRectF(x, y, w, h))
+        p.setOpacity(1)
+
     def draw_banner(self, p, br):
         p.save()
         p.setClipRect(br)
         p.fillRect(br, QColor("black"))
+        if self.hero:
+            # the game's key art across the banner: the part with the two faces and the gun, set to the
+            # right so the logo has the darkened left side to itself
+            iw, ih = self.hero.width(), self.hero.height()
+            sw = ART_BANNER[2] * iw
+            src = QRectF(ART_BANNER[0] * iw, ART_BANNER[1] * ih, sw, sw * br.height() / br.width())
+            p.drawPixmap(br, self.hero, src)
+            g = QLinearGradient(0, 0, br.width(), 0)
+            for stop, a in ((0, 0.96), (0.34, 0.88), (0.50, 0.40), (0.64, 0.0), (1, 0.0)):
+                g.setColorAt(stop, QColor.fromRgbF(0, 0, 0, a))
+            p.fillRect(br, g)
+            fade = QLinearGradient(0, br.height() - 44, 0, br.height())
+            fade.setColorAt(0, QColor(0, 0, 0, 0))
+            fade.setColorAt(1, QColor(0, 0, 0, 200))
+            p.fillRect(QRectF(0, br.height() - 44, br.width(), 44), fade)
+            if self.logo:
+                lw = 344.0
+                lh = lw * self.logo.height() / self.logo.width()
+                p.drawPixmap(QRectF(28, 38, lw, lh), self.logo, QRectF(self.logo.rect()))
+                sub_y = 38 + lh + 16
+            else:
+                self.text(p, "GOLDENEYE", din(60), QColor("white"), QRectF(36, 34, 400, 70), Qt.AlignmentFlag.AlignLeft, kern=7)
+                sub_y = 112
+            self.text(p, "PC PORT  ·  NETWORK PLAY EDITION", din(15), TEXT, QRectF(34, sub_y, 420, 20),
+                      Qt.AlignmentFlag.AlignLeft, kern=3.5)
+            p.restore()
+            p.fillRect(QRectF(0, self.BANNER, br.width(), 1.5), GOLD_DIM)
+            return
         # a rifled barrel seen from inside, drawn by code: spiral grooves running out from a bright bore
         c = QPointF(br.width() - 170, br.height() / 2 + 2)
         wall = QRadialGradient(c, 330)
