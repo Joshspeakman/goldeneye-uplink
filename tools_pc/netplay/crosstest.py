@@ -66,6 +66,7 @@ def main():
     ap.add_argument("--fuzz", type=int, default=0, help="input generator seed (default: by seat)")
     ap.add_argument("--wait", type=int, default=900, help="how long to wait in the room for the others, seconds")
     ap.add_argument("--hidden", action="store_true", help="keep the game window hidden (GE_HIDDEN)")
+    ap.add_argument("--dump", default="", help="game ticks FIRST-LAST: also dump whole player structs to crosstest.trace.dump (GE_NETDUMP)")
     args = ap.parse_args()
 
     if args.role == "digest":
@@ -122,6 +123,8 @@ def main():
     })
     if args.hidden:
         env["GE_HIDDEN"] = "1"
+    if args.dump:
+        env["GE_NETDUMP"] = args.dump
     log = open(game / "crosstest.log", "w")
     proc = subprocess.Popen([str(exe)], cwd=str(game), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     end = time.time() + args.seconds + 240

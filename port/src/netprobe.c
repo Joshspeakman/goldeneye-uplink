@@ -29,6 +29,8 @@ extern s8 joyGetStickY(s8 contpadnum);
 extern u16 joyGetButtons(s8 contpadnum, u16 mask);
 
 static FILE *s_out;
+static FILE *s_dump;     /* GE_NETDUMP=<first>-<last>: whole player/chr/prop structs as hex, <trace>.dump */
+static int s_dumpFirst = -1, s_dumpLast = -1;
 static int s_state;      /* 0 = unchecked, 1 = on, -1 = off */
 static long s_line;
 
@@ -49,6 +51,13 @@ void netProbeTick(void)
             if (s_out) {
                 s_state = 1;
                 sysLogPrintf(LOG_INFO, "netprobe: tracing simulation state to %s", path);
+                const char *range = getenv("GE_NETDUMP");
+                if (range && sscanf(range, "%d-%d", &s_dumpFirst, &s_dumpLast) == 2) {
+                    char dpath[1024];
+                    snprintf(dpath, sizeof dpath, "%s.dump", path);
+                    s_dump = fopen(dpath, "w");
+                    sysLogPrintf(LOG_INFO, "netprobe: dumping player state for game ticks %d-%d to %s", s_dumpFirst, s_dumpLast, dpath);
+                }
             } else {
                 sysLogPrintf(LOG_WARNING, "netprobe: cannot write %s", path);
             }
@@ -73,9 +82,32 @@ void netProbeTick(void)
     }
     fputc('\n', s_out);
     if ((s_line & 63) == 0) fflush(s_out);
+
+    /* Cross-machine desync hunting (FORK-N1): the whole structs, so a diff of two machines' dumps names
+     * the first field that differs even when the trace line's fields still agree. */
+    if (s_dump && g_GlobalTimer >= s_dumpFirst && g_GlobalTimer <= s_dumpLast) {
+        for (s32 i = 0; i < n; i++) {
+            struct player *p = g_playerPointers[i];
+            if (!p) continue;
+            const struct { const char *name; const void *at; size_t size; } parts[] = {
+                {"player", p, sizeof *p},
+                {"prop", p->prop, p->prop ? sizeof *p->prop : 0},
+                {"chr", p->prop ? p->prop->chr : NULL, (p->prop && p->prop->chr) ? sizeof *p->prop->chr : 0},
+            };
+            for (size_t k = 0; k < sizeof parts / sizeof parts[0]; k++) {
+                if (!parts[k].at) continue;
+                fprintf(s_dump, "%ld gt=%d p%d %s ", s_line - 1, (int)g_GlobalTimer, (int)i + 1, parts[k].name);
+                const unsigned char *b = parts[k].at;
+                for (size_t j = 0; j < parts[k].size; j++) fprintf(s_dump, "%02x", b[j]);
+                fputc('\n', s_dump);
+            }
+        }
+        fflush(s_dump);
+    }
 }
 
 void netProbeClose(void)
 {
     if (s_out) { fclose(s_out); s_out = NULL; s_state = -1; }
+    if (s_dump) { fclose(s_dump); s_dump = NULL; }
 }
