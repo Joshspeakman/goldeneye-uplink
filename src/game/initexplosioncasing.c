@@ -2,6 +2,9 @@
 #include <memp.h>
 #include "initexplosioncasing.h"
 #include "explosion.h"
+#ifdef PORT
+extern s32 isSoloRules(void);   /* player.c: one player, or co-op */
+#endif
 
 #ifndef DEBUG
     #define osSyncPrintf(...) /* PC port: variadic (was ()); IDO tolerated fixed-arg count, GCC does not */
@@ -45,7 +48,14 @@ void alloc_explosion_smoke_casing_scorch_impact_buffers(void)
         }
     }
 
+#ifdef PORT
+    /* Co-op: scorch marks are drawn under solo rules (explosion.c), so their
+     * buffer has to exist then too; with two players it was never allocated
+     * and the first explosion wrote through a null pointer. */
+    if (isSoloRules())
+#else
     if (getPlayerCount() == 1)
+#endif
     {
         osSyncPrintf("Allocating %d bytes for scorch data\n", SCORCH_BUFFER_LEN * sizeof(struct Scorch));
         // scorches are the circle burn marks left on the ground from explosions

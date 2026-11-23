@@ -540,7 +540,14 @@ void fogLoadLevelEnvironment(s32 level_id, s32 arg1)
 
     num_players = getPlayerCount();
 
+#ifdef PORT
+    /* Co-op: a story mission keeps its own sky and fog. The two-player
+     * tables have no entry for the solo stages, so the lookup fell back to
+     * the plain multiplayer one: black sky, wrong fog. */
+    if (isSoloRules())
+#else
     if (num_players == 1)
+#endif
     {
         num_players = 0;
     }
