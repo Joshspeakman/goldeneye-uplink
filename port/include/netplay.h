@@ -19,6 +19,8 @@ u32 netplayWorldHash(int *guards);   /* guards and objectives, for the state che
 int netplayViewPlayer(void);  /* the player this PC shows and hears, -1 = split screen */
 void netplayPassBegin(int playernum);   /* lv.c: this player's pass starts */
 void netplayPassEnd(void);
+void netplayPassWorld(int on);           /* lv.c: the world's update inside a pass */
+void netplaySoundLog(int soundIndex, int volume);
 s32 netplayRemoteSoundVolume(void);      /* snd.c: volume for a sound another player's pass started, -1 = leave */
 
 #endif

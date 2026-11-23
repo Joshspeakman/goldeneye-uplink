@@ -474,6 +474,10 @@ f32 portDrawDistanceMultiplier(void)
  * the drawn world. 1.0f (100) = the N64's own fog. */
 f32 portFogDistanceMultiplier(void)
 {
+    extern int netplayCoop(void);
+    /* A network mission: fog closer than the level's own would hide a guard
+     * on this machine that the other machine counts as seen (FORK-N2). */
+    if (netplayCoop() && cfgFogDistance < 100) { return 1.0f; }
     return (f32)cfgFogDistance / 100.0f;
 }
 

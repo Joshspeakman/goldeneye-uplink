@@ -84,6 +84,24 @@ void netProbeTick(void)
         int guards = 0;
         u32 w = netplayWorldHash(&guards);
         fprintf(s_out, " | w=%08x g=%d", (unsigned)w, guards);
+        {
+            /* GE_NETGUARDS=1: every guard on the line too, to find which one drifted */
+            static int perGuard = -1;
+            extern ChrRecord *g_ChrSlots;
+            extern s32 g_NumChrSlots;
+            if (perGuard < 0) perGuard = getenv("GE_NETGUARDS") != NULL;
+            for (s32 i = 0; perGuard && i < g_NumChrSlots; i++) {
+                ChrRecord *c = &g_ChrSlots[i];
+                u32 x, y, z, d;
+                if (c->model == NULL || c->prop == NULL) continue;
+                memcpy(&x, &c->prop->pos.f[0], 4); memcpy(&y, &c->prop->pos.f[1], 4);
+                memcpy(&z, &c->prop->pos.f[2], 4); memcpy(&d, &c->damage, 4);
+                fprintf(s_out, " | c%d=%08x,%08x,%08x,d%08x,a%d,s%d,f%08x,h%04x,al%d,ai%d,ls%d,lh%d,t%d",
+                        (int)c->chrnum, (unsigned)x, (unsigned)y, (unsigned)z, (unsigned)d, (int)c->actiontype, (int)c->sleep,
+                        (unsigned)c->chrflags, (unsigned)c->hidden, (int)c->alertness, (int)c->aioffset,
+                        (int)c->lastseetarget60, (int)c->lastheartarget60, (int)c->timer60);
+            }
+        }
     }
     fputc('\n', s_out);
     if ((s_line & 63) == 0) fflush(s_out);

@@ -423,6 +423,29 @@ void netplayPassEnd(void)
     s_passPlayer = -1;
 }
 
+/* lv.c, around the world's update inside a pass (guards, doors, objects, the
+ * alarm). In a mission that update runs once a frame, in whichever player's
+ * pass comes first: a sound it starts belongs to the world, not to that
+ * player, and is not faded by how far away they stand. */
+static int s_passWorld;
+
+void netplayPassWorld(int on)
+{
+    s_passWorld = on;
+}
+
+/* Tests (GE_NETSNDLOG=1): one log line per sound a pass started that the
+ * own-screen view would fade, with where it came from. */
+void netplaySoundLog(int soundIndex, int volume)
+{
+    static int on = -1, lines;
+    if (on < 0) on = getenv("GE_NETSNDLOG") != NULL;
+    if (!on || s_passPlayer < 0 || s_passPlayer == viewSlot() || lines >= 400) return;
+    lines++;
+    sysLogPrintf(LOG_INFO, "netsnd: sound %d in player %d's pass, %s, tick %ld, volume %d", soundIndex, s_passPlayer + 1,
+                 s_passWorld ? "world update" : "player update", s_tick, volume);
+}
+
 /* snd.c sndPlaySfx: the volume for a sound another player's pass just started
  * (0..0x7fff by their distance from this PC's player), or -1 to leave it. A
  * positional sound sets its own volume right after and is not affected. */
@@ -437,6 +460,7 @@ s32 netplayRemoteSoundVolume(void)
 
     if (v < 0 || cur < 0 || cur == v || cur >= MAXCONTROLLERS || v >= MAXCONTROLLERS) return -1;
     if (SDL_ThreadID() != s_passThread) return -1;
+    if (s_passWorld && s_optCoop) return -1;
     a = g_playerPointers[cur];
     b = g_playerPointers[v];
     if (!a || !b || !a->prop || !b->prop) return -1;

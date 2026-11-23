@@ -889,7 +889,16 @@ Gfx* lvlRender(Gfx* DL)
             DL = viSetupScreensForNumPlayers(DL);
             DL = skyRender(DL);
             bgRoomVisibilityRelated();
+#ifdef PORT
+            {
+                extern void netplayPassWorld(int on);   /* port/src/netplay.c: sounds the world starts are not a player's */
+                netplayPassWorld(1);
+                propsTick();
+                netplayPassWorld(0);
+            }
+#else
             propsTick();
+#endif
             chraiUpdateOnscreenPropCount();
             chrpropUpdateAutoaimTarget();
             chraiCheckUseHeldItems();
@@ -1166,6 +1175,19 @@ void lvlManageMpGame(void)
 
     /* Co-op test harness: GE_COOP_KILL="2@700,1@2400" knocks player 2 out at
      * tick 700 and player 1 at tick 2400, to exercise the death rules. */
+    if (g_CoopMode && getenv("GE_COOP_END"))
+    {
+        /* Co-op test harness: GE_COOP_END=<tick> ends the mission at that tick
+         * the way a stage script does, to exercise the way out. */
+        extern void bossReturnTitleStage(void);
+        s32 when = atoi(getenv("GE_COOP_END"));
+
+        if (when > 0 && g_GlobalTimer >= when && g_GlobalTimer - g_ClockTimer < when)
+        {
+            osSyncPrintf("GE_COOP: test ends the mission at t=%d\n", (int)g_GlobalTimer);
+            bossReturnTitleStage();
+        }
+    }
     if (g_CoopMode && getenv("GE_COOP_KILL"))
     {
         const char *k = getenv("GE_COOP_KILL");

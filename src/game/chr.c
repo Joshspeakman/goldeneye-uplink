@@ -2470,6 +2470,18 @@ void chrUpdateAnim(ChrRecord *chr, s32 tickamount)
  * - Drop held items
  * - Fire held weapons
  */
+#ifdef PORT
+/* FORK-N2: whether a guard moves this tick must not depend on one machine's
+ * draw distance. chrTick's movement gates read posIsOnScreen's verdict, which
+ * is the extended (Video.DrawDistance) one; in a network mission they also
+ * need the authored-distance verdict (D466, forced on there so every machine
+ * computes it the same way). Unchanged everywhere else. */
+extern int netplayCoop(void);
+#define CHR_MOVE_VISIBLE(v) ((v) && (!netplayCoop() || gpVisible))
+#else
+#define CHR_MOVE_VISIBLE(v) (v)
+#endif
+
 s32 chrTick(PropRecord *prop)
 {
     ModelRenderData renderdata;
@@ -2616,7 +2628,7 @@ s32 chrTick(PropRecord *prop)
                 gpVisible = portD466LastPosVerdict(); /* D466 */
 #endif
 
-                if (headSwitchVisible)
+                if (CHR_MOVE_VISIBLE(headSwitchVisible))
                 {
 #ifdef DEBUG
                     osSyncPrintf("\nVISIBLE MAGIC MODE!!!!\n\n");
@@ -2637,7 +2649,7 @@ s32 chrTick(PropRecord *prop)
                 gpVisible = portD466LastPosVerdict(); /* D466 */
 #endif
 
-                if (headSwitchVisible)
+                if (CHR_MOVE_VISIBLE(headSwitchVisible))
                 {
                     if (chr->actiontype == ACT_PATROL)
                     {
@@ -2657,7 +2669,7 @@ s32 chrTick(PropRecord *prop)
             gpVisible = portD466LastPosVerdict(); /* D466 */
 #endif
 
-            if (headSwitchVisible && (chr->act_anim.noTranslate == 0))
+            if (CHR_MOVE_VISIBLE(headSwitchVisible) && (chr->act_anim.noTranslate == 0))
             {
                 chrUpdateAnim(chr, tickamount);
             }
@@ -2673,7 +2685,7 @@ s32 chrTick(PropRecord *prop)
             gpVisible = portD466LastPosVerdict(); /* D466 */
 #endif
 
-            if (headSwitchVisible || (chr->chrflags & CHRFLAG_INIT))
+            if (CHR_MOVE_VISIBLE(headSwitchVisible) || (chr->chrflags & CHRFLAG_INIT))
             {
                 chrUpdateAnim(chr, tickamount);
             }
