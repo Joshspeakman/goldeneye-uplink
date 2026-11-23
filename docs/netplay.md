@@ -48,6 +48,18 @@ your own game file into it after checking it is the US version, and adds shortcu
 the installer; put your `.z64` next to it and it is picked up by itself. Every PC set up from the same installer
 runs the same build, which the room requires.
 
+## On a Mac
+
+`GoldenEye-007-Netplay-macOS.tar.gz` (Apple silicon; the game needs macOS 11, the launcher macOS 13) unpacks to a
+folder, **GoldenEye 007 Netplay**: keep it somewhere of your own, such as `~/Games`, and open **GoldenEye
+Launcher** in it. The first time, press Play and choose your own GoldenEye 007 (US) `.z64`: the launcher checks
+it and copies it into the folder's `data`, and the game prepares the rest from it. It is not notarized: the first
+time, right-click the launcher and choose Open, or run `xattr -dr com.apple.quarantine <folder>`.
+
+A Mac and a Windows PC play together when both run the same network play release: rooms compare a build identity
+both platforms share (`netplay-build.txt` beside the game), not the program file. Built by
+`tools_pc/installer/build_mac.sh` (the release recipe is at its top).
+
 ## Running the match server yourself
 
 `tools_pc/netplay/ge7server.py` is the server (Python 3, standard library): `python ge7server.py --port 2360`.

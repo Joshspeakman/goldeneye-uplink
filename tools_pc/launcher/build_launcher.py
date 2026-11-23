@@ -51,6 +51,8 @@ def main():
     out = Path(args.out).resolve()
     work = Path(args.work).resolve() if args.work else out.parent / "launcher-build"
     work.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "darwin":
+        return build_mac(out, work, Path(args.icon_image) if args.icon_image else None)
     icon = work / "launcher.ico"
     make_icon(icon, Path(args.icon_image) if args.icon_image else None)
     dist = work / "dist"
@@ -82,6 +84,50 @@ def main():
     shutil.copytree(built / "launcher-files", out / "launcher-files")
     size = sum(f.stat().st_size for f in (out / "launcher-files").rglob("*") if f.is_file()) / 1e6
     print(f"built {out / (NAME + '.exe')} (+ launcher-files, {size:.0f} MB)")
+
+
+def build_mac(out: Path, work: Path, image: Path | None):
+    """macOS: <out>/GoldenEye Launcher.app, to sit in the game folder beside ge007.aarch64 (game_root() looks
+    three folders up from the frozen program). Ad-hoc signed by PyInstaller; not notarized."""
+    from PIL import Image
+    ico = work / "launcher.ico"
+    make_icon(ico, image)
+    icns = work / "launcher.icns"
+    Image.open(ico).save(icns, format="ICNS")
+    dist = work / "dist"
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
+                    "--name", NAME, "--icon", str(icns), "--osx-bundle-identifier", "io.github.joshspeakman.ge007launcher",
+                    "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server",
+                    "--exclude-module", "tkinter", "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
+                    "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work),
+                    str(HERE / "ge007_launcher.py")], check=True)
+    app = dist / f"{NAME}.app"
+    # Qt parts a plain painted window never loads (QML/Quick, PDF, the virtual keyboard, TLS), then the
+    # bundle is signed again (ad hoc), since removing files breaks PyInstaller's signature.
+    qt = app / "Contents" / "Frameworks" / "PySide6" / "Qt"
+    for extra in ("lib/QtPdf.framework", "lib/QtQuick.framework", "lib/QtQml.framework", "lib/QtQmlModels.framework",
+                  "lib/QtQmlMeta.framework", "lib/QtQmlWorkerScript.framework", "lib/QtVirtualKeyboard.framework",
+                  "lib/QtVirtualKeyboardQml.framework", "plugins/tls", "plugins/platforminputcontexts",
+                  "plugins/imageformats/libqpdf.dylib", "translations"):
+        target = qt / extra
+        real = target.resolve() if target.is_symlink() else None     # PyInstaller links some parts into Resources
+        if target.is_symlink():
+            target.unlink()
+        for t in (target, real):
+            if t is not None and t.is_dir() and not t.is_symlink():
+                shutil.rmtree(t)
+            elif t is not None and (t.is_file() or t.is_symlink()):
+                t.unlink()
+    for link in [p for p in app.rglob("*") if p.is_symlink() and not p.exists()]:
+        link.unlink()                                                   # links to the parts removed above
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / app.name
+    if target.exists():
+        shutil.rmtree(target)
+    subprocess.run(["ditto", str(app), str(target)], check=True)          # keeps the bundle's links and signature
+    size = subprocess.run(["du", "-sh", str(target)], capture_output=True, text=True).stdout.split()[0]
+    print(f"built {target} ({size})")
 
 
 if __name__ == "__main__":

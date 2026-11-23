@@ -20,6 +20,7 @@ a connection, it draws its own banner. No artwork is kept in this repository or 
 from __future__ import annotations
 
 import hashlib
+import shutil
 import json
 import math
 import os
@@ -36,7 +37,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetricsF, QGuiApplication, QIcon, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
-from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 
 HERE = Path(__file__).resolve().parent
 for extra in (HERE, HERE.parent / "netplay"):
@@ -44,7 +45,10 @@ for extra in (HERE, HERE.parent / "netplay"):
         sys.path.insert(0, str(extra))
 import ge7server  # noqa: E402
 
-GAME_EXE = "ge007.x86_64.exe"
+IS_WIN, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
+# The game program beside the launcher (macOS: the arm64 build; the launcher app sits in the same folder).
+GAME_EXE = "ge007.x86_64.exe" if IS_WIN else ("ge007.aarch64" if IS_MAC else "ge007.x86_64")
+US_ROM_SHA1 = "abe01e4aeb033b6c0836819f549c791b26cfde83"     # GoldenEye 007 (US), the version rooms play
 # GoldenEye 007 (Nintendo 64) in the LaunchBox Games Database: the fanart background and the clear logo
 ART_SOURCE = "https://images.launchbox-app.com/"
 ART_FILES = {"hero.jpg": "7014bc12-d7bb-4d65-827f-df4dd0de5618.jpg",
@@ -53,7 +57,7 @@ ART_FACE = (0.365, 0.083, 0.656, 0.602)       # the square of the hero image use
 ART_BANNER = (0.016, 0.055, 0.80)           # the banner's cut of the hero image: left, top, width (fractions)
 DEFAULT_RELAY = "myserver.example.org:2360"
 LAN_PORT = 2360
-CREATE_NO_WINDOW = 0x08000000
+CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
 GOLD = QColor.fromRgbF(0.87, 0.70, 0.32)
 GOLD_DIM = QColor.fromRgbF(0.47, 0.37, 0.16)
@@ -89,13 +93,21 @@ HANDICAPS = ["-10", "-8", "-6", "-4", "-2", "Normal", "+2", "+4", "+6", "+8", "+
 
 
 def din(size: float) -> QFont:
-    f = QFont("Bahnschrift SemiBold Condensed")
+    if IS_MAC:                                  # macOS has no Bahnschrift: its closest condensed face
+        f = QFont("Avenir Next Condensed")
+        f.setWeight(QFont.Weight.DemiBold)
+    else:
+        f = QFont("Bahnschrift SemiBold Condensed")
     f.setPixelSize(round(size))
     return f
 
 
 def body(size: float, bold: bool = False) -> QFont:
-    f = QFont("Bahnschrift SemiBold SemiConden" if bold else "Bahnschrift SemiCondensed")
+    if IS_MAC:
+        f = QFont("Avenir Next Condensed")
+        f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Medium)
+    else:
+        f = QFont("Bahnschrift SemiBold SemiConden" if bold else "Bahnschrift SemiCondensed")
     f.setPixelSize(round(size))
     return f
 
@@ -539,11 +551,14 @@ class LaunchView(QWidget):
         return QIcon(pix)
 
     def refresh_ready(self):
-        missing = [n for n in (GAME_EXE, "SDL2.dll") if not (self.root / n).exists()]
-        if not list(self.data.glob("*.z64")):
+        missing = [n for n in ((GAME_EXE, "SDL2.dll") if IS_WIN else (GAME_EXE,)) if not (self.root / n).exists()]
+        no_rom = not list(self.data.glob("*.z64"))
+        if no_rom and not IS_MAC:
             missing.append("the game file (data/*.z64)")
         self.play_enabled = not missing
-        if missing:
+        if no_rom and IS_MAC and not missing:
+            self.note = "Press Play and choose your GoldenEye 007 (US) game file (.z64): it is copied into this folder once."
+        elif missing:
             self.note = "Missing " + ", ".join(missing) + ". Put the launcher in the game's folder."
         elif self.mode_row.value == "solo":
             self.note = "F10 in the game opens every setting. Changes made here are saved when you press Play."
@@ -801,6 +816,8 @@ class LaunchView(QWidget):
             return
         if not self.play_enabled or self.process or self.view != "main":
             return
+        if IS_MAC and not list(self.data.glob("*.z64")) and not self.choose_rom():
+            return
         self.stop_editing()
         self.open = -1
         self._save_prefs()
@@ -825,6 +842,31 @@ class LaunchView(QWidget):
             if eq:
                 env[k] = v
         return env
+
+    def choose_rom(self) -> bool:
+        """macOS has no installer step that copies the game file in: ask for it once, check it is the US
+        version (the one rooms play), copy it into data/."""
+        path, _ = QFileDialog.getOpenFileName(self, "Choose your GoldenEye 007 (US) game file", str(Path.home()),
+                                              "Nintendo 64 game (*.z64)")
+        if not path:
+            return False
+        try:
+            h = hashlib.sha1()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != US_ROM_SHA1:
+                QMessageBox.warning(self, "GoldenEye 007", "That isn't the GoldenEye 007 (US) game file this build plays "
+                                    "(a .z64 whose SHA-1 is " + US_ROM_SHA1 + ").")
+                return False
+            self.data.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, self.data / "ge007.ntsc-final.z64")
+        except OSError as e:
+            QMessageBox.critical(self, "GoldenEye 007", f"Couldn't copy the game file: {e}")
+            return False
+        self.refresh_ready()
+        self.update()
+        return True
 
     def start_game(self, extra):
         try:
@@ -1408,7 +1450,9 @@ def game_root() -> Path:
     if env:
         return Path(env)
     here = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else HERE
-    for folder in (here, here.parent, here.parent.parent):
+    # Windows: beside the program. macOS: the launcher is "GoldenEye Launcher.app" in the game folder, so the
+    # frozen program is three folders down (.app/Contents/MacOS).
+    for folder in (here, *list(here.parents)[:4]):
         if (folder / GAME_EXE).exists():
             return folder
     return here
