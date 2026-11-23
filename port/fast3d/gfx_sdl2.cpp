@@ -221,8 +221,12 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
     // we will unhide the window once the GL context is successfully created
     Uint32 flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL;
 
+    // GE_HIDDEN=1 (test harnesses: nettest.py, crosstest.py): the window is never shown, so copies under
+    // test run off-screen; macOS and Windows still render into a hidden window's GL context.
+    const bool hidden = getenv("GE_HIDDEN") != NULL;
+
     // if fullscreen was requested, start the window in fullscreen right away
-    if (set->fullscreen) {
+    if (set->fullscreen && !hidden) {
         flags |= fullscreen_flag;
         fullscreen_state = true;
     }
@@ -330,7 +334,9 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
         }
     }
 
-    SDL_ShowWindow(wnd);
+    if (!hidden) {
+        SDL_ShowWindow(wnd);
+    }
     // D566: SDL2 starts with text input enabled; with it on, Steam's Game Mode
     // treats the window as wanting its virtual keyboard. Keys still arrive as
     // SDL_KEYDOWN (bindings, menus), which is all the port reads.

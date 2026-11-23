@@ -330,6 +330,12 @@ endif()
 # cannot read DWARF unwind info on MinGW, so the EBP chain is the only way to
 # get a real backtrace of a hung/crashed game thread.
 add_compile_options(-fno-omit-frame-pointer)
+# Network play is input sync: every machine computes the whole match, so its floats must round the same
+# on every platform. GCC on arm64 contracts a*b+c into one fused multiply-add by default, which the
+# x86-64 builds (no FMA) never do: off on Apple, so a Mac computes what the PC does (FORK-N1).
+if(APPLE)
+  add_compile_options(-ffp-contract=off)
+endif()
 
 # Optimisation: the software RSP + software rasteriser in port/fast3d are the
 # hot path and are very sensitive to -O level (the difference between ~1 fps

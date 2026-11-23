@@ -249,6 +249,26 @@ def summary(trace: dict, players: int):
               f"stances {sorted(cr)}, styles {sorted(st)}, {len(hp)} health values, {deaths} deaths")
 
 
+
+def game_running(name):
+    """A copy of the game already running (its trace and save would collide)."""
+    if os.name == "nt":
+        return subprocess.run(["tasklist", "/FI", "IMAGENAME eq " + name], capture_output=True, text=True).stdout.count(name) > 0
+    return subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0
+
+
+def close_games(procs):
+    """Asks every copy to quit as a player would. Windows: the window's close button; elsewhere SIGTERM,
+    which SDL turns into a quit event, so the exit path still flushes the trace."""
+    if os.name == "nt":
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "Get-Process ge007* -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }"],
+                       capture_output=True)
+        return
+    for p in procs:
+        if p.poll() is None:
+            p.terminate()
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--exe", required=True)
@@ -278,7 +298,7 @@ def main():
     per_env = {n: dict(e.split(":", 1)[1].split("=", 1) for e in args.env if e.split(":", 1)[0] in (n, "*")) for n in names}
     lag = {e.split(":")[0]: float(e.split(":")[1]) for e in args.lag}
 
-    if subprocess.run(["tasklist", "/FI", "IMAGENAME eq " + exe.name], capture_output=True, text=True).stdout.count(exe.name):
+    if game_running(exe.name):
         print("a copy of the game is already running")
         return 2
 
@@ -340,7 +360,7 @@ def main():
         env.update(per_env[n])
         out = open(logf, "w")
         procs.append((n, subprocess.Popen([str(box / exe.name)], cwd=box, env=env, stdout=out, stderr=subprocess.STDOUT,
-                                          creationflags=0 if args.show else 0x08000000), out))
+                                          creationflags=(0 if args.show else 0x08000000) if os.name == "nt" else 0), out))
         time.sleep(0.3)
 
     end = time.time() + args.seconds
@@ -349,9 +369,7 @@ def main():
             lb.pump()
         time.sleep(0.2)
     # close the windows the way a player would (the exit path flushes the trace)
-    subprocess.run(["powershell", "-NoProfile", "-Command",
-                    "Get-Process ge007* -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }"],
-                   capture_output=True)
+    close_games([p for _, p, _ in procs])
     for n, p, out in procs:
         try:
             p.wait(15)
