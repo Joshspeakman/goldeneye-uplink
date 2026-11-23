@@ -146,9 +146,9 @@ class Match:
         if all(self.ready[s] or not self.alive[s] for s in range(self.n)) and any(self.ready):
             now = time.monotonic()
             live = [s for s in range(self.n) if self.alive[s] and self.ready[s]]
-            measured = all(len(self.rtt[s]) >= 4 for s in live)
+            measured = all(len(self.rtt[s]) >= 10 for s in live)       # a second of samples each
             waited = max(now - self.ready_at[s] for s in live)
-            if not measured and waited < 2.0 and not self.fixed_delay:
+            if not measured and waited < 3.0 and not self.fixed_delay:
                 return                               # a few more round trips first (ping_tick comes back)
             if not self.fixed_delay:
                 # Every game needs the frame for tick T+delay by the time it gets there: the slowest
