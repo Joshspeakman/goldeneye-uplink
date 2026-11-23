@@ -104,7 +104,9 @@ static int s_matchOver;       /* a network match has ended: nothing more to do *
  * the same thing on the same tick. */
 enum { END_COMPLETED, END_FAILED, END_KIA };
 static struct {
-    int active;                       /* the report is up */
+    int active;                       /* the mission is over */
+    int frozen;                       /* ... the world is stopped and the report is up */
+    long ended;                       /* the tick the mission ended on */
     int outcome;
     int stage;                        /* the mission that ended */
     long since;                       /* the tick it ended on */
@@ -121,12 +123,14 @@ static int s_resume;                  /* frames went by without a stage: begin i
 static int s_leaving;                 /* on the way back to the room */
 static int s_stageLoads;              /* stages loaded in this session */
 static int s_curStage = -1;
+static long s_stageTick0;             /* the session tick the current stage began on */
 static int s_statusStage = -1;        /* the mission to go on with, for the launcher's room */
 static int s_gone[MAXCONTROLLERS];    /* players the server dropped */
 static Uint32 s_graceUntil;           /* until then a silent network is a partner still loading */
 static int s_optAuto;                 /* tests: the report continues by itself */
 static int s_optFixSeed;              /* tests: every load of a stage gets the same seed */
 #define END_HOLDOFF 90                /* ticks before the report takes a press (players are still firing) */
+#define END_SETTLE_MAX 180            /* ticks the freeze waits at most for weapon switches to finish */
 #define LOAD_GRACE_MS 60000
 struct rec;
 static void reportTick(const struct rec *recs);
@@ -404,6 +408,20 @@ static u64 stageSeed(int stage)
         s ^= (u64)(u32)s_stageLoads * 0xC2B2AE3D27D4EB4FULL;
     }
     return s;
+}
+
+/* The generator's seed for one tick. The game has one random generator for
+ * everything, the simulation and what a frame happens to draw alike. A Mac and
+ * a PC parted in Frigate in a tick where one drew 269 numbers and the other
+ * 268, the world identical before and after; from then on every guard rolled
+ * different dice for the rest of the mission. Seeding each tick afresh from
+ * the stage's seed and the tick number keeps such a slip inside its tick. */
+static u64 tickSeed(long tick)
+{
+    u64 z = stageSeed(s_curStage) + 0x9E3779B97F4A7C15ULL * (u64)(tick + 1);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
 }
 
 void netplayStageLoad(int stage)
@@ -798,6 +816,7 @@ static void stageBegin(void)
     if (s_chain || s_resume) g_ControlsLockedFlag = 0;
     memset(&s_end, 0, sizeof s_end);
     s_chain = s_resume = 0;
+    s_stageTick0 = s_tick < 0 ? 0 : s_tick;
 }
 
 static void matchStart(void)
@@ -821,7 +840,10 @@ static void matchStart(void)
 
 static u32 stateHash(void)
 {
-    u32 h = 0x811c9dc5U ^ (u32)g_randomSeed ^ (u32)(g_randomSeed >> 32);
+    /* Not the random seed: it is set again every tick (tickSeed), and a draw
+     * more or less on one machine that changed nothing else is not a
+     * difference worth reporting. */
+    u32 h = 0x811c9dc5U;
     for (int i = 0; i < s_players; i++) {
         struct player *p = g_playerPointers[i];
         u32 v[7];
@@ -938,6 +960,7 @@ static s32 netPlayback(struct contsample *samples, s32 last)
             portContLatest(pads);
         } else {
             runTick(recs);
+            g_randomSeed = tickSeed(s_tick - s_stageTick0);      /* by the stage's own tick: a mission tried again from the same seed replays */
             if (s_end.active) reportTick(recs);
             if (s_optGod) {
                 for (int s = 0; s < s_players; s++) {
@@ -1046,11 +1069,11 @@ int netplayCoopMissionEnd(void)
     if (getenv("GE_COOP_WIN") && s_end.outcome == END_FAILED) s_end.outcome = END_COMPLETED;      /* tests */
     if (getenv("GE_NETAUTO")) s_optAuto = 1;                                                     /* tests, when the launcher writes GE_NETOPTS */
     s_end.stage = s_curStage;
+    s_end.ended = s_tick;
     s_end.since = s_tick;
     s_end.seconds = (int)(getMissiontimer() / 60);
     for (int i = 0; i < MAXCONTROLLERS; i++) s_end.prev[i] = 0xFFFF;                             /* a held button is not a press */
     s_end.active = 1;
-    g_ControlsLockedFlag = 1;
     sysLogPrintf(LOG_INFO, "netplay: mission %d ended at tick %ld: %s, %d:%02d", s_end.stage, s_tick,
                  s_end.outcome == END_COMPLETED ? "completed" : s_end.outcome == END_KIA ? "both players down" : "failed",
                  s_end.seconds / 60, s_end.seconds % 60);
@@ -1073,9 +1096,33 @@ static void reportTick(const struct rec *recs)
 {
     extern s32 g_ControlsLockedFlag;
     extern void bossSetLoadedStage(LEVELID stage);
-    long age = s_tick - s_end.since;
+    long age;
     int ready = 0, leave = 0, next;
 
+    if (!s_end.frozen) {
+        /* The world is stopped the way the watch stops it (the clock stands
+         * still), and like the watch only between weapon switches: a switch
+         * loads the next gun's model into the hand's buffer over several
+         * ticks, and a hand frozen halfway is drawn from a half-written model
+         * (display-list errors all through the Jungle report on the Mac). So
+         * the mission runs on for the few ticks a switch in flight needs. */
+        int busy = 0;
+        for (int s = 0; s < s_players; s++) {
+            struct player *p = g_playerPointers[s];
+            if (!p || p->bonddead) continue;
+            for (int hand = 0; hand < 2; hand++) {
+                s32 st = (s32)p->hands[hand].weapon_action_state;
+                if (st == GUN_ANIM_STATE_SWITCH_LOWER || st == GUN_ANIM_STATE_SWITCH_SWAP
+                    || st == GUN_ANIM_STATE_SWITCH_HOLD || st == GUN_ANIM_STATE_SWITCH_RAISE) busy = 1;
+            }
+        }
+        for (int s = 0; s < s_players; s++) s_end.prev[s] = recs[s].pad.button;
+        if (busy && s_tick - s_end.ended < END_SETTLE_MAX) return;
+        s_end.frozen = 1;
+        s_end.since = s_tick;
+        for (int i = 0; i < MAXCONTROLLERS; i++) s_end.prev[i] = 0xFFFF;                         /* a held button is not a press */
+    }
+    age = s_tick - s_end.since;
     g_ControlsLockedFlag = 1;                 /* the world stays stopped whatever a closing watch does */
     for (int s = 0; s < s_players; s++) {
         u16 b = recs[s].pad.button;
@@ -1138,7 +1185,7 @@ Gfx *netplayCoopReport(Gfx *gdl)
     s32 left, top, w, h, cx, y, lx, rx;
     int me, mi, next, ni, others = 0;
 
-    if (!s_end.active) return gdl;
+    if (!s_end.active || !s_end.frozen) return gdl;
     me = (int)get_cur_playernum();
     left = viGetViewLeft(); top = viGetViewTop(); w = viGetViewWidth(); h = viGetViewHeight();
     cx = left + w / 2;

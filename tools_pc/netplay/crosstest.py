@@ -65,6 +65,7 @@ def main():
     ap.add_argument("--name", default="")
     ap.add_argument("--mission", type=int, default=0, help="host: a co-op story mission instead of a match (33 Dam, 34 Facility...)")
     ap.add_argument("--difficulty", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0, help="host: the match seed, so a run can be played again (default: random)")
     ap.add_argument("--chain", type=int, default=0,
                     help="co-op: end every mission at this game tick, count it completed and go on by itself: a whole "
                          "campaign in one session. EVERY machine must pass the same value")
@@ -94,6 +95,8 @@ def main():
         config = {"stage": args.stage, "weapons": args.weapons, "aspect": args.aspect}
         if args.mission:
             config.update(coop=1, mission=args.mission, difficulty=args.difficulty)
+        if args.seed:
+            config["seed"] = args.seed
         lobby.send(t="config", config=config)
         end = time.time() + args.wait
         while time.time() < end:
@@ -108,7 +111,7 @@ def main():
         lobby.send(t="start")
     start = lobby.wait("start", args.wait)
     cfg = start["config"]
-    print(f"match: {start['players']} players, this machine is player {start['seat'] + 1}, stage {cfg['stage']}", flush=True)
+    print(f"match: {start['players']} players, this machine is player {start['seat'] + 1}, stage {cfg['stage']}, seed {start['seed']}", flush=True)
 
     trace = game / "crosstest.trace"
     status = game / "crosstest-status.txt"

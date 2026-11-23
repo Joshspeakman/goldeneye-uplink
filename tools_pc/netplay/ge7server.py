@@ -51,9 +51,10 @@ DEFAULT_CONFIG = {
     "coop": 0,           # 1 = a co-op story mission (two players) instead of a multiplayer match
     "mission": 33,       # co-op: the solo level number, as in -level_XX (33 = Dam)
     "difficulty": 0,     # co-op: 0 Agent, 1 Secret Agent, 2 00 Agent
+    "seed": 0,           # tests: the match seed, so a run can be played again; 0 = a fresh random one
 }
 CONFIG_RANGE = {"stage": (1, 11), "scenario": (0, 7), "length": (0, 6), "weapons": (0, 13), "aim": (0, 3),
-                "fov": (50, 150), "delay": (0, 15), "coop": (0, 1), "difficulty": (0, 2)}
+                "fov": (50, 150), "delay": (0, 15), "coop": (0, 1), "difficulty": (0, 2), "seed": (0, 2 ** 62)}
 MISSIONS = (33, 34, 35, 36, 9, 20, 26, 43, 27, 22, 24, 29, 30, 25, 37, 23, 39, 41, 28, 32)   # Dam .. Egyptian
 ASPECTS = ("4:3", "16:10", "16:9", "21:9")
 STAGE_MAX_PLAYERS = {8: 3, 9: 3, 10: 3, 11: 2}       # Bunker, Archives, Caverns: 3; Egyptian: 2
@@ -282,7 +283,7 @@ class Room:
     def start(self):
         n = len(self.members)
         delay = self.config["delay"]
-        seed = secrets.randbits(64)
+        seed = self.config["seed"] or secrets.randbits(64)
         match = Match(self, n, delay if delay > 0 else 2, seed)
         match.quiet_limit = 45 if self.config["coop"] else 12     # a co-op game is silent while it loads the next mission
         match.fixed_delay = delay > 0                # otherwise measured from the games themselves before the start
