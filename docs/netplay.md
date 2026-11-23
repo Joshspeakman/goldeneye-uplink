@@ -21,6 +21,23 @@ In the room the host picks the stage, scenario, length, weapons, aiming, the pic
 view; each player picks a character and a health handicap. The host presses **Start Match**; every game starts
 by itself, and when the match is over everyone is back in the room.
 
+## Co-op missions
+
+Two people can play the story missions together. In the room the host sets **Game** to **Co-op Mission** and
+picks the mission and the difficulty; the room must hold exactly two players. The host presses **Start
+Mission**.
+
+- Both players are Bond, with the mission's own weapons and objectives. Guards go for whoever is nearer.
+- An objective is done when either player does it; both are told.
+- A player who goes down presses fire to rejoin beside their partner. The mission fails when both are down
+  at the same time.
+- Start opens Bond's watch for whoever pressed it. The watch stops the game for both players; the partner
+  sees the world standing still and a note that the game is paused. One player holds the watch at a time.
+- When the mission ends (completed, failed or aborted from the watch) both players are back in the room.
+  There is no end-of-mission report, and nothing is written to a save file: any mission can be picked at any
+  time, and finishing one unlocks nothing.
+- The fly-by before a mission is skipped.
+
 ## What is shared and what is yours
 
 The picture's shape (for example 16:9) and the field of view are part of the match, because the game aims with
