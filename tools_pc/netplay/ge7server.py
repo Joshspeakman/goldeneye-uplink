@@ -43,7 +43,7 @@ DEFAULT_CONFIG = {
     "stage": 1,          # multi_stage_setups index: 1 Temple .. 11 Egyptian
     "scenario": 0,       # MPSCENARIOS
     "length": 2,         # game_length: 0 unlimited, 1-3 minutes, 4-6 points
-    "weapons": 5,        # weapon set
+    "weapons": 4,        # weapon set (4 = Power Weapons)
     "aim": 3,            # sight / auto-aim
     "aspect": "16:9",
     "fov": 100,
