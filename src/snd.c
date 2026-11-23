@@ -9,6 +9,7 @@
 #ifdef PORT
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>   /* PORT: memset for the heartbeat event */
 #include "audiotrace.h"   /* D202/M-70: serialized trace writer */
 #ifdef PORT
 #include "envflag.h"   /* cached getenv for hot-path probes */
@@ -226,6 +227,9 @@ void sndNewPlayerInit(ALSeqpSfxConfig *sfxSeqpConfig)
     /*
      * Start responding to API events
      */
+#ifdef PORT
+    memset(&evt, 0, sizeof evt);   /* the heartbeat's state must be NULL: see sndPlayerVoiceHandler */
+#endif
     evt.type = AL_SNDP_API_EVT;
     alEvtqPostEvent(&g_sndPlayerPtr->evtq, (ALEvent *)&evt, g_sndPlayerPtr->frameTime);
     g_sndPlayerPtr->nextDelta = alEvtqNextEvent(&g_sndPlayerPtr->evtq, &g_sndPlayerPtr->nextEvent);
@@ -247,6 +251,18 @@ ALMicroTime sndPlayerVoiceHandler(void *node)
         switch (sndp->nextEvent.type)
         {
             case (AL_SNDP_API_EVT):
+#ifdef PORT
+                /* The heartbeat event keeps this player's queue alive. Its state was
+                 * left as stack garbage; sndDisposeSound removes every queued event
+                 * whose state is the disposed sound (sndRemoveEvents, mask 0xffff), so
+                 * when the garbage happened to equal that sound the heartbeat went with
+                 * it. The queue then ran dry, alEvtqNextEvent kept answering "type -1,
+                 * delta 0" and this loop never returned: the audio thread spun, the
+                 * music players never ran again, and the next stage load waited forever
+                 * in musicWaitStopped (seen on macOS at chained co-op loads; the stack
+                 * garbage differs by platform). */
+                memset(&evt, 0, sizeof evt);
+#endif
                 evt.common.type = (s16)AL_SNDP_API_EVT;
                 alEvtqPostEvent(&sndp->evtq, (ALEvent *)&evt, sndp->frameTime);
                 break;
@@ -258,6 +274,18 @@ ALMicroTime sndPlayerVoiceHandler(void *node)
 
         sndp->nextDelta = alEvtqNextEvent(&sndp->evtq, &sndp->nextEvent);
 
+#ifdef PORT
+        if (sndp->nextEvent.type == (s16)-1) {
+            /* An empty queue (the heartbeat lost after all): put it back rather
+             * than spin here for ever. */
+            static int warned;
+            if (!warned) { warned = 1; osSyncPrintf("snd: the sound player's queue ran dry; heartbeat restored\n"); }
+            memset(&evt, 0, sizeof evt);
+            evt.common.type = (s16)AL_SNDP_API_EVT;
+            alEvtqPostEvent(&sndp->evtq, (ALEvent *)&evt, sndp->frameTime);
+            sndp->nextDelta = alEvtqNextEvent(&sndp->evtq, &sndp->nextEvent);
+        }
+#endif
     } while (sndp->nextDelta == 0);
 
     sndp->curTime += sndp->nextDelta;
