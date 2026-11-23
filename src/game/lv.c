@@ -820,7 +820,10 @@ Gfx* lvlRender(Gfx* DL)
             /* Netplay own-screen view: every player's pass still runs (the world
              * updates inside it), but only this PC's player is drawn. The other
              * passes' display-list output is dropped at the end of the pass. */
+            extern void netplayPassBegin(int playernum);   /* this player's own sounds are heard from where they stand */
+            extern void netplayPassEnd(void);
             Gfx *netPassStart = DL;
+            netplayPassBegin(get_cur_playernum());
 #endif
 
             viSetViewSize(g_CurrentPlayer->viewx, g_CurrentPlayer->viewy);
@@ -956,6 +959,7 @@ Gfx* lvlRender(Gfx* DL)
             {
                 extern int netplayHidesPlayer(int playernum);
                 if (netplayHidesPlayer(get_cur_playernum())) DL = netPassStart;
+                netplayPassEnd();
             }
 #endif
         }

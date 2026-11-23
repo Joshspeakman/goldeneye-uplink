@@ -1,4 +1,9 @@
 #include <ultra64.h>
+#ifdef PORT
+#include "netview.h"     /* own-screen network view: each view is the whole screen */
+#else
+#define MP_QUARTER_VIEWS() (getPlayerCount() >= 3)
+#endif
 #include <memp.h>
 #include "bondview.h"
 #include <PR/os.h>
@@ -110,7 +115,7 @@ Gfx *zbufClearCurrentPlayer(Gfx *gdl) {
     gDPSetCycleType(gdl++, G_CYC_FILL);
     gDPSetFillColor(gdl++, (GPACK_ZDZ(G_MAXFBZ, 0) << 16 | GPACK_ZDZ(G_MAXFBZ, 0)));
     gDPSetScissor(gdl++, G_SC_NON_INTERLACE, 0, 0, viGetX(), viGetY());
-    if (getPlayerCount() < 3) {
+    if (!MP_QUARTER_VIEWS()) {
         start_x = 0;
         end_x = viGetX() - 1;
     } else if ((get_cur_playernum() == 0) || (get_cur_playernum() == 2)) {

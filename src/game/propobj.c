@@ -12818,6 +12818,28 @@ s32 sub_GAME_7F053894(coord3d *pos, f32 low, f32 high)
 
     shortest_distance = high;
     count = getPlayerCount();
+#ifdef PORT
+    {
+        /* Own-screen network view (port/src/netplay.c): one player per PC, so
+         * the listener is this PC's player, not whichever player is nearest.
+         * Sound volume only. */
+        extern int netplayViewPlayer(void);
+        int listener = netplayViewPlayer();
+        if (listener >= 0 && listener < count && g_playerPointers[listener] && g_playerPointers[listener]->prop)
+        {
+            prop  = g_playerPointers[listener]->prop;
+            diffx = prop->pos.x - pos->x;
+            diffy = prop->pos.y - pos->y;
+            diffz = prop->pos.z - pos->z;
+            distance = sqrtf(diffx * diffx + diffy * diffy + diffz * diffz);
+            if (distance < shortest_distance)
+            {
+                shortest_distance = distance;
+            }
+            count = 0;      /* skip the nearest-player search below */
+        }
+    }
+#endif
 
     for (index = 0; index < count; index++)
     {

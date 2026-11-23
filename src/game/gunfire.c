@@ -47,6 +47,9 @@
 #include <stdio.h>
 #ifdef PORT
 #include "hudaspect.h"   /* D335 HUD alignment under native widescreen */
+#include "netview.h"     /* own-screen network view: the HUD is laid out as for a whole screen */
+#else
+#define MP_QUARTER_VIEWS() (getPlayerCount() >= 3)
 #endif
 /* D102: the 1P weapon Model and its RW-data pool were punned onto
  * hand->field_B68 / hand->modeldatas; on x86-64 struct Model (0xE8) is too
@@ -6304,7 +6307,7 @@ Gfx *generate_ammo_total_microcode(Gfx *gdl)
             weapon_left = getCurrentPlayerWeaponId(GUNLEFT);
             weapon_right = getCurrentPlayerWeaponId(GUNRIGHT);
 
-            if (getPlayerCount() < 3)
+            if (!MP_QUARTER_VIEWS())
             {
                 leftx = 59;
                 rightx = 59;

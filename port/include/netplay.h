@@ -13,6 +13,9 @@ void netplayStageLoad(int stage);  /* lv.c: seed the stage load */
 void netplayMatchOptions(void);   /* lv.c: apply the match's options at the title stage */
 int netplayOwnScreen(void);   /* bondview2.c: lay each player's view out as the whole screen */
 int netplayHidesPlayer(int playernum);   /* lv.c: run this player's pass without showing it */
-int netplayViewPlayer(void);  /* the player this PC shows, -1 = split screen */
+int netplayViewPlayer(void);  /* the player this PC shows and hears, -1 = split screen */
+void netplayPassBegin(int playernum);   /* lv.c: this player's pass starts */
+void netplayPassEnd(void);
+s32 netplayRemoteSoundVolume(void);      /* snd.c: volume for a sound another player's pass started, -1 = leave */
 
 #endif

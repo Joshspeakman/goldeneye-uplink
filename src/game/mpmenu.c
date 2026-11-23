@@ -30,6 +30,19 @@
 #define MPMENU_YOFF 0
 #endif
 
+#ifdef PORT
+#include "netview.h"
+/* Own-screen network view: the menu's text is laid out for a half-height
+ * view. On a whole screen it moves down by half the extra height, so it stays
+ * between the health and armour arcs, and it sits in the middle of the width
+ * as it does for two players (see two_player_x_offset). */
+#undef MPMENU_YOFF
+#define MPMENU_YOFF (MP_SPLIT_VIEW() ? 0 : (viGetViewHeight() - 109) / 2)   /* 109: the half-height view (fr.h VIEWPORT_HEIGHT_4P) */
+#define MPMENU_FULL_WIDTH_VIEW(count) ((count) == 2 || !MP_SPLIT_VIEW())
+#else
+#define MPMENU_FULL_WIDTH_VIEW(count) ((count) == 2)
+#endif
+
 // bss
 s32 g_stopPlayFlag;
 
@@ -1117,7 +1130,7 @@ Gfx *mp_watch_menu_display(Gfx *gdl)
     {
         gdl = microcode_constructor(gdl);
     
-        if (player_count == 2)
+        if (MPMENU_FULL_WIDTH_VIEW(player_count))
         {
             two_player_x_offset = 80;
         }

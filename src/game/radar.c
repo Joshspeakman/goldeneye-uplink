@@ -6,6 +6,11 @@
 #include "player.h"
 #include "othermodemicrocode.h"
 #include "image_bank.h"
+#ifdef PORT
+#include "netview.h"     /* own-screen network view: the radar sits as on a whole screen */
+#else
+#define MP_QUARTER_VIEWS() (getPlayerCount() >= 3)
+#endif
 
 
 /**
@@ -80,7 +85,7 @@ Gfx *display_red_blue_on_radar(Gfx *DL)
     start_left = (viGetViewLeft() + viGetViewWidth()) - 0x29;
     start_top = viGetViewTop() + RADAR_TOP_OFFSET;
     
-    if ((player_count >= 3) && !(cur_playernum & 1))
+    if (MP_QUARTER_VIEWS() && !(cur_playernum & 1))
     {
         start_left += 0xF;
     }

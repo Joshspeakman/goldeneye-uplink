@@ -60,13 +60,13 @@
 
 /* Netplay own-screen view (port/src/netplay.c): every player's view is the
  * whole screen, as in a solo game, instead of a split-screen quarter. The
- * four viewport functions below skip their multiplayer layout while it is on. */
-#ifdef PORT
-extern int netplayOwnScreen(void);
-#define MP_SPLIT_VIEW() (!netplayOwnScreen())
+ * viewport functions and the HUD layout below skip their split-screen
+ * placement while it is on. */
+#include "netview.h"
 #else
 #define MP_SPLIT_VIEW() 1
-#endif
+#define MP_QUARTER_VIEWS() (getPlayerCount() >= 3)
+#define MP_LOWER_HALF_VIEW() (get_cur_playernum() == 1)
 #endif
 #endif
 
@@ -10333,7 +10333,7 @@ Gfx* hudmsgBottomRender(Gfx* arg0)
             view_top_offset = 0;
             textMeasure(&view_top_offset, &view_left_offset ,(u8* ) stringbuffer_lowerleft[status_bar_text_buffer_index], BONDVIEW_2ND_FONTTABLE(status_bar_text_buffer_index), BONDVIEW_1ST_FONTTABLE(status_bar_text_buffer_index), 0);
 
-            if (getPlayerCount() < 3)
+            if (!MP_QUARTER_VIEWS())
             {
                 view_left = viGetViewLeft() + 0x1E;
             }
@@ -10348,7 +10348,7 @@ Gfx* hudmsgBottomRender(Gfx* arg0)
 
             view_horiz = view_left + view_left_offset;
 
-            if (getPlayerCount() < 3)
+            if (!MP_QUARTER_VIEWS())
             {
                 if ((get_ammo_type_for_weapon(getCurrentPlayerWeaponId(GUNLEFT)) == 0) && (is_clock_drawn_onscreen() == 0))
                 {
@@ -10359,7 +10359,7 @@ Gfx* hudmsgBottomRender(Gfx* arg0)
                     view_top = (viGetViewTop() + viGetViewHeight()) - BONDVIEW_VIEW_TOP_OFFSET_2;
                 }
 #if !defined(VERSION_EU)
-                if (get_cur_playernum() == 1)
+                if (MP_LOWER_HALF_VIEW())
                 {
                     view_top -= 8;
                 }

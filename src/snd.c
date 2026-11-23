@@ -1313,6 +1313,18 @@ ALSoundState *sndPlaySfx(struct ALBankAlt_s *soundBank, s16 soundIndex, ALSoundS
         pendingState->link.next = (void*)nextState;
     }
 
+#ifdef PORT
+    {
+        /* Own-screen network view (port/src/netplay.c): a sound started in
+         * another player's own pass is heard from where that player stands. */
+        extern s32 netplayRemoteSoundVolume(void);
+        s32 remote = netplayRemoteSoundVolume();
+        if (nextState != NULL && remote >= 0)
+        {
+            sndCreatePostEvent(nextState, AL_SNDP_VOL_EVT, remote);
+        }
+    }
+#endif
     return nextState;
 }
 

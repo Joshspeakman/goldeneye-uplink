@@ -322,6 +322,49 @@ int netplayViewPlayer(void)
     return viewSlot();
 }
 
+/* lv.c: the game thread is inside this player's pass (-1 = between passes).
+ * On the N64 four players share one television, so each player's own sounds
+ * (their gun, their pickups, their grunts) play at full volume in their pass.
+ * With one player per PC, a sound started in another player's pass is heard
+ * from where that player stands instead. Sound only: nothing the simulation
+ * reads depends on it. */
+static int s_passPlayer = -1;
+static SDL_threadID s_passThread;
+
+void netplayPassBegin(int playernum)
+{
+    s_passThread = SDL_ThreadID();
+    s_passPlayer = playernum;
+}
+
+void netplayPassEnd(void)
+{
+    s_passPlayer = -1;
+}
+
+/* snd.c sndPlaySfx: the volume for a sound another player's pass just started
+ * (0..0x7fff by their distance from this PC's player), or -1 to leave it. A
+ * positional sound sets its own volume right after and is not affected. */
+s32 netplayRemoteSoundVolume(void)
+{
+    extern s32 sub_GAME_7F0537B8(f32 distance, f32 min, f32 max);   /* propobj.c: the game's distance-to-volume curve */
+    extern float sqrtf(float);
+    int v = viewSlot();
+    int cur = s_passPlayer;
+    struct player *a, *b;
+    f32 dx, dy, dz;
+
+    if (v < 0 || cur < 0 || cur == v || cur >= MAXCONTROLLERS || v >= MAXCONTROLLERS) return -1;
+    if (SDL_ThreadID() != s_passThread) return -1;
+    a = g_playerPointers[cur];
+    b = g_playerPointers[v];
+    if (!a || !b || !a->prop || !b->prop) return -1;
+    dx = a->prop->pos.f[0] - b->prop->pos.f[0];
+    dy = a->prop->pos.f[1] - b->prop->pos.f[1];
+    dz = a->prop->pos.f[2] - b->prop->pos.f[2];
+    return sub_GAME_7F0537B8(sqrtf(dx * dx + dy * dy + dz * dz), 2500.0f, 3500.0f);
+}
+
 /* frametiming.c: 1 = this frame advances the simulation by exactly one step. */
 int netplayFixedStep(void)
 {
