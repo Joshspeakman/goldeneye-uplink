@@ -248,6 +248,13 @@ s32 sub_GAME_7F0BD8F0(void)
     {
         return g_CurrentPlayer->outside_watch_menu != FALSE;
     }
+    {
+        /* The network mission report is drawn in place of the level, not over it:
+         * its text needs the room in the frame's display list that the level
+         * would use up (port/src/netplay.c). */
+        extern int netplayCoopReportUp(void);
+        if (netplayCoopReportUp()) { return 0; }
+    }
 #endif
     return D_800483C0;
 }

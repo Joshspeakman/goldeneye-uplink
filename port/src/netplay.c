@@ -1035,6 +1035,12 @@ long netplayTickNow(void)
     return s_tick >= 0 ? s_tick - 1 : -1;
 }
 
+/* lv.c: the report is on screen (the world is stopped and not drawn). */
+int netplayCoopReportUp(void)
+{
+    return s_end.active && s_end.frozen;
+}
+
 int netplayCoopReportActive(void)
 {
     return s_end.active;
@@ -1174,6 +1180,8 @@ static void reportTick(const struct rec *recs)
 }
 
 #define REPORT_PITCH 14     /* one line of the report, in view units */
+#define REPORT_GFX_NEED 3000   /* display-list slots the report must find free (it takes up to about 2,200); with less it is not drawn */
+static Gfx *s_reportGfxStart;
 static Gfx *reportLine(Gfx *gdl, s32 cx, s32 *y, const char *text, u32 colour, int centred, s32 leftX)
 {
     s32 th = 0, tw = 0, x, ty = *y;
@@ -1198,6 +1206,22 @@ Gfx *netplayCoopReport(Gfx *gdl)
     int me, mi, next, ni, others = 0;
 
     if (!s_end.active || !s_end.frozen) return gdl;
+    {
+        /* The frame's display list is one buffer with no end check (dyn.c), sized
+         * per level for what the level draws. The report's text is a few thousand
+         * commands more; where the level has already used the buffer up, they
+         * would run over what lies behind it. Measure, and leave the text out
+         * rather than write past the end. */
+        extern s32 dynGetFreeGfx(Gfx *gdl);
+        static long loggedFor = -1;
+        s32 room = dynGetFreeGfx(gdl);
+        if (loggedFor != s_end.ended) {
+            loggedFor = s_end.ended;
+            sysLogPrintf(LOG_INFO, "netplay: report for mission %d: %d display-list slots free in this frame", s_end.stage, (int)room);
+        }
+        if (room < REPORT_GFX_NEED) return gdl;
+        s_reportGfxStart = gdl;
+    }
     me = (int)get_cur_playernum();
     left = viGetViewLeft(); top = viGetViewTop(); w = viGetViewWidth(); h = viGetViewHeight();
     cx = left + w / 2;
@@ -1207,9 +1231,9 @@ Gfx *netplayCoopReport(Gfx *gdl)
     mi = missionIndex(s_end.stage);
     next = reportNextStage();
     ni = missionIndex(next);
-    PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_CENTER);        /* a 4:3 panel in the middle of a wide picture */
     gdl = microcode_constructor(gdl);
-    gdl = microcode_constructor_related_to_menus(gdl, left + w / 16, top + h / 16, left + w - w / 16, top + h - h / 16, 0x000000C0);
+    gdl = microcode_constructor_related_to_menus(gdl, left, top, left + w, top + h, 0x000000FF);       /* the level is not drawn under the report: black, edge to edge */
+    PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_CENTER);        /* the text as a 4:3 panel in the middle of a wide picture */
     gdl = reportLine(gdl, cx, &y, mi >= 0 ? kMissions[mi].name : "", 0xFFFFFFFF, 1, 0);
     gdl = reportLine(gdl, cx, &y, kTitle[s_end.outcome],
                      s_end.outcome == END_COMPLETED ? 0x70E070FF : 0xF06050FF, 1, 0);
@@ -1255,6 +1279,13 @@ Gfx *netplayCoopReport(Gfx *gdl)
     gdl = reportLine(gdl, cx, &y, "Start: back to the room", 0xB0B0B0FF, 1, 0);
     gdl = combiner_bayer_lod_perspective(gdl);
     PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);
+    {
+        static long loggedFor = -1;
+        if (loggedFor != s_end.ended) {
+            loggedFor = s_end.ended;
+            sysLogPrintf(LOG_INFO, "netplay: the report took %d display-list slots", (int)(gdl - s_reportGfxStart));
+        }
+    }
     return gdl;
 }
 
