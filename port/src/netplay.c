@@ -110,7 +110,7 @@ static struct {
     long since;                       /* the tick it ended on */
     int seconds;                      /* mission time */
     int ready[MAXCONTROLLERS];
-    int leave[MAXCONTROLLERS];        /* ticks the back button has been held */
+    int leave[MAXCONTROLLERS];        /* this player pressed Start: asked whether to leave */
     u16 prev[MAXCONTROLLERS];
     int nobj;
     int objStatus[10];
@@ -127,7 +127,6 @@ static Uint32 s_graceUntil;           /* until then a silent network is a partne
 static int s_optAuto;                 /* tests: the report continues by itself */
 static int s_optFixSeed;              /* tests: every load of a stage gets the same seed */
 #define END_HOLDOFF 90                /* ticks before the report takes a press (players are still firing) */
-#define END_LEAVE_HOLD 60             /* ticks the back button is held to leave */
 #define LOAD_GRACE_MS 60000
 struct rec;
 static void reportTick(const struct rec *recs);
@@ -1039,8 +1038,8 @@ static int reportNextStage(void)
 }
 
 /* Once a tick while the report is up, from the synced records only. Fire (or
- * A, or Start) from every player still in the session goes on; the back
- * button held by one of them leaves for the room. */
+ * A) from every player still in the session goes on; Start, and Start again
+ * to confirm, from one of them leaves for the room. */
 static void reportTick(const struct rec *recs)
 {
     extern s32 g_ControlsLockedFlag;
@@ -1055,8 +1054,15 @@ static void reportTick(const struct rec *recs)
         s_end.prev[s] = b;
         if (s_gone[s]) { ready++; continue; }
         if (age >= END_HOLDOFF) {
-            if (pressed & (A_BUTTON | Z_TRIG | START_BUTTON)) s_end.ready[s] = 1;
-            if (b & B_BUTTON) { if (++s_end.leave[s] >= END_LEAVE_HOLD) leave = 1; } else s_end.leave[s] = 0;
+            /* Presses only: the port's input layer gives the game Start as a short
+             * pulse and Use / Reload as single presses or its own calls, so nothing
+             * here can ask for a held button. Start asks to leave, Start again
+             * confirms, fire takes it back. */
+            if (pressed & START_BUTTON) {
+                if (s_end.leave[s]) leave = 1; else s_end.leave[s] = 1;
+            } else if (pressed & (A_BUTTON | Z_TRIG)) {
+                if (s_end.leave[s]) s_end.leave[s] = 0; else s_end.ready[s] = 1;
+            }
         }
         if (s_optAuto) { leave = 0; if (age >= END_HOLDOFF + 60) s_end.ready[s] = 1; }
         ready += s_end.ready[s];
@@ -1141,6 +1147,13 @@ Gfx *netplayCoopReport(Gfx *gdl)
     gdl = reportLine(gdl, cx, &y, line, 0xFFFFFFFF, 0, lx);
     y = top + h - h / 16 - 3 * REPORT_PITCH;
     for (int s = 0; s < s_players; s++) if (s != me && !s_gone[s] && !s_end.ready[s]) others++;
+    if (me >= 0 && me < MAXCONTROLLERS && s_end.leave[me]) {
+        gdl = reportLine(gdl, cx, &y, "Start again: back to the room", 0xE8C060FF, 1, 0);
+        gdl = reportLine(gdl, cx, &y, "Fire: stay", 0xB0B0B0FF, 1, 0);
+        gdl = combiner_bayer_lod_perspective(gdl);
+        PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);
+        return gdl;
+    }
     if (me >= 0 && me < MAXCONTROLLERS && s_end.ready[me]) {
         snprintf(line, sizeof line, "%s", others ? "Waiting for your partner" : "Loading");
     } else if (next < 0) {
@@ -1151,7 +1164,7 @@ Gfx *netplayCoopReport(Gfx *gdl)
         snprintf(line, sizeof line, "Fire: try again");
     }
     gdl = reportLine(gdl, cx, &y, line, 0xE8C060FF, 1, 0);
-    gdl = reportLine(gdl, cx, &y, "Hold Use: back to the room", 0xB0B0B0FF, 1, 0);
+    gdl = reportLine(gdl, cx, &y, "Start: back to the room", 0xB0B0B0FF, 1, 0);
     gdl = combiner_bayer_lod_perspective(gdl);
     PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);
     return gdl;
