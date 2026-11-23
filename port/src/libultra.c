@@ -2227,10 +2227,13 @@ int osSetTimer(OSTimer *timer, OSTime start, OSTime period,
     }
     if (!pt) return -1;
 
+    /* The deadline first, `active` last: the service thread reads this slot
+     * without a lock, and a slot switched on with the previous deadline still
+     * in it would fire at once. */
     pt->os = timer;
-    pt->active = 1;
     pt->periodUs = (uint32_t)portCyclesToUs(period);
     pt->fireUs = sysGetMicroseconds() + portCyclesToUs(start);
+    pt->active = 1;
     sysLogPrintf(LOG_NOTE, "timer set: t=%p start=%lluus period=%uus mq=%p",
                  (void *)timer, (unsigned long long)portCyclesToUs(start),
                  pt->periodUs, (void *)mq);
@@ -2257,10 +2260,22 @@ static void portServiceTimers(void)
         PortTimer *pt = &g_ptimers[i];
         if (!pt->active) continue;
         while (pt->fireUs <= now) {
+            OSMesgQueue *mq = pt->os->mq;
+            OSMesg msg = pt->os->msg;
             sysLogPrintf(LOG_NOTE, "timer fire: t=%p mq=%p",
-                         (void *)pt->os, (void *)pt->os->mq);
-            osSendMesg(pt->os->mq, pt->os->msg, OS_MESG_NOBLOCK);
-            if (!pt->periodUs) { pt->active = 0; break; }
+                         (void *)pt->os, (void *)mq);
+            /* A one-shot is switched off BEFORE its message goes out. The
+             * message wakes the waiting thread, which may set the same timer
+             * again at once (boss.c's start-up loop does exactly that);
+             * switching it off afterwards cancelled the new one and the
+             * game waited for it forever ("no frame rendered", frames=0,
+             * about one launch in eight). */
+            if (!pt->periodUs) {
+                pt->active = 0;
+                osSendMesg(mq, msg, OS_MESG_NOBLOCK);
+                break;
+            }
+            osSendMesg(mq, msg, OS_MESG_NOBLOCK);
             pt->fireUs += pt->periodUs;
         }
     }
