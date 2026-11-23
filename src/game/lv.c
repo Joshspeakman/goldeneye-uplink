@@ -1003,6 +1003,12 @@ Gfx* lvlRender(Gfx* DL)
             DL = mp_watch_menu_display(DL);
 #ifdef PORT
             {
+                /* network co-op: the end-of-mission report, over everything else this
+                 * player's pass drew (port/src/netplay.c) */
+                extern Gfx *netplayCoopReport(Gfx *gdl);
+                DL = netplayCoopReport(DL);
+            }
+            {
                 extern int netplayHidesPlayer(int playernum);
                 if (netplayHidesPlayer(get_cur_playernum())) DL = netPassStart;
                 netplayPassEnd();

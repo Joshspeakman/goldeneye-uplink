@@ -913,6 +913,17 @@ class LaunchView(QWidget):
                 self.lobby_note = "The match stopped: " + (status.get("message") or "connection problem") + "."
             elif status.get("desyncs", "0") not in ("0", ""):
                 self.lobby_note = "The games drifted apart during that match. Check everyone has the same version."
+            elif self.lobby and self.lobby["config"].get("coop"):
+                self.lobby_note = "Back in the room. The host can start again."
+                try:
+                    mission = int(status.get("mission", "-1"))
+                except ValueError:
+                    mission = -1
+                # the room's Mission row follows the campaign: the mission the session would have gone on with
+                if self.lobby["you"] == 0 and mission in [m for m, _ in MISSIONS] and self.link:
+                    self.lobby_rows()
+                    self.l_mission.select(mission)
+                    self.lobby_row_changed(self.l_mission)
             else:
                 self.lobby_note = "Match over. The host can start another."
         elif code not in (0, None) and time.time() - self.started < 600:

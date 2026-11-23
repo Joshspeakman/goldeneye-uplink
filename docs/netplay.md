@@ -33,9 +33,15 @@ Mission**.
   at the same time.
 - Start opens Bond's watch for whoever pressed it. The watch stops the game for both players; the partner
   sees the world standing still and a note that the game is paused. One player holds the watch at a time.
-- When the mission ends (completed, failed or aborted from the watch) both players are back in the room.
-  There is no end-of-mission report, and nothing is written to a save file: any mission can be picked at any
-  time, and finishing one unlocks nothing.
+- When a mission ends, both players get a report: the mission, whether it was completed, each objective and
+  the time. When both have pressed fire, the game goes on by itself: the next mission after a completed one,
+  the same mission again after a failure or when both players went down. The games stay open and connected
+  in between; while your partner's game is still loading, yours waits.
+- Holding Use on the report takes both players back to the room, and so does Abort in the watch. The room's
+  Mission row then stands on the mission you would have gone on with. After the last mission (Egyptian) the
+  session ends in the room.
+- The order is the game's: Dam to Cradle, then Aztec and Egyptian. Nothing is written to a save file: any
+  mission can be picked in the room at any time, and finishing one unlocks nothing.
 - The fly-by before a mission is skipped.
 - A mission is drawn at the game's original draw distance and fog on every machine; your own Draw Distance
   and Fog Distance settings wait until you are back in solo play or a deathmatch. (Guards move while they

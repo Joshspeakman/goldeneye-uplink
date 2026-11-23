@@ -65,6 +65,9 @@ def main():
     ap.add_argument("--name", default="")
     ap.add_argument("--mission", type=int, default=0, help="host: a co-op story mission instead of a match (33 Dam, 34 Facility...)")
     ap.add_argument("--difficulty", type=int, default=0)
+    ap.add_argument("--chain", type=int, default=0,
+                    help="co-op: end every mission at this game tick, count it completed and go on by itself: a whole "
+                         "campaign in one session. EVERY machine must pass the same value")
     ap.add_argument("--fuzz", type=int, default=0, help="input generator seed (default: by seat)")
     ap.add_argument("--wait", type=int, default=900, help="how long to wait in the room for the others, seconds")
     ap.add_argument("--hidden", action="store_true", help="keep the game window hidden (GE_HIDDEN)")
@@ -137,6 +140,10 @@ def main():
             env.pop(key, None)
         env["GE_COOP"] = "1"
         env["GE_NETOPTS"] += ",coop=1,god=1"
+        if args.chain:
+            env["GE_NETOPTS"] += ",auto=1"
+            env["GE_COOP_END"] = str(args.chain)
+            env["GE_COOP_WIN"] = "1"
         game_args = [f"-level_{cfg['mission']:02d}"] + ([f"-hard{cfg['difficulty']}"] if cfg.get("difficulty") else [])
         print(f"co-op mission {cfg['mission']}, difficulty {cfg.get('difficulty', 0)}", flush=True)
     log = open(game / "crosstest.log", "w")
@@ -161,7 +168,8 @@ def main():
     lobby.send(t="leave")
     text = (game / "crosstest.log").read_text(errors="replace")
     for line in text.splitlines():
-        if "netplay: match started" in line or "netplay: stopped" in line or "netplay: match ended" in line or "DESYNC" in line:
+        if "netplay: match started" in line or "netplay: stopped" in line or "netplay: match ended" in line or "DESYNC" in line \
+                or "netplay: mission" in line or "the last mission" in line:
             print("  game:", line.strip()[:170])
     print("server:", result)
     digest(trace)

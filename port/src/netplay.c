@@ -60,6 +60,7 @@
 #include "netplay.h"
 #include "fr.h"
 #include "textrelated.h"
+#include "hudaspect.h"
 
 /* OSContPad has a field called errno; SDL.h pulls in the C library macro of
  * the same name. This file never uses the C one. */
@@ -120,6 +121,7 @@ static int s_resume;                  /* frames went by without a stage: begin i
 static int s_leaving;                 /* on the way back to the room */
 static int s_stageLoads;              /* stages loaded in this session */
 static int s_curStage = -1;
+static int s_statusStage = -1;        /* the mission to go on with, for the launcher's room */
 static int s_gone[MAXCONTROLLERS];    /* players the server dropped */
 static Uint32 s_graceUntil;           /* until then a silent network is a partner still loading */
 static int s_optAuto;                 /* tests: the report continues by itself */
@@ -173,7 +175,7 @@ static void status(const char *state, const char *message)
     if (!f) return;
     fprintf(f, "state=%s\nseat=%d\nplayers=%d\ntick=%ld\ndelay=%d\nlate=%ld\ndesyncs=%ld\ndropped=%ld\nmessage=%s\nmission=%d\nmissions=%d\n",
             state, s_mySlot + 1, s_players, s_tick, s_delay, s_lateTicks, s_desyncs, s_drops, message ? message : "",
-            s_curStage, s_stageLoads);
+            s_statusStage >= 0 ? s_statusStage : s_curStage, s_stageLoads);
     fclose(f);
 }
 
@@ -1014,6 +1016,7 @@ int netplayCoopMissionEnd(void)
     }
     s_end.outcome = down >= s_players ? END_KIA : complete ? END_COMPLETED : END_FAILED;
     if (getenv("GE_COOP_WIN") && s_end.outcome == END_FAILED) s_end.outcome = END_COMPLETED;      /* tests */
+    if (getenv("GE_NETAUTO")) s_optAuto = 1;                                                     /* tests, when the launcher writes GE_NETOPTS */
     s_end.stage = s_curStage;
     s_end.since = s_tick;
     s_end.seconds = (int)(getMissiontimer() / 60);
@@ -1059,7 +1062,9 @@ static void reportTick(const struct rec *recs)
         ready += s_end.ready[s];
     }
     if (!leave && ready < s_players) return;
-    next = leave ? -1 : reportNextStage();
+    next = reportNextStage();
+    s_statusStage = next >= 0 ? next : s_end.stage;       /* where the room's Mission row should stand afterwards */
+    if (leave) next = -1;
     s_end.active = 0;
     g_ControlsLockedFlag = 0;
     if (next < 0) {
@@ -1108,6 +1113,7 @@ Gfx *netplayCoopReport(Gfx *gdl)
     mi = missionIndex(s_end.stage);
     next = reportNextStage();
     ni = missionIndex(next);
+    PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_CENTER);        /* a 4:3 panel in the middle of a wide picture */
     gdl = microcode_constructor(gdl);
     gdl = microcode_constructor_related_to_menus(gdl, left + w / 16, top + h / 16, left + w - w / 16, top + h - h / 16, 0x000000C0);
     gdl = reportLine(gdl, cx, &y, mi >= 0 ? kMissions[mi].name : "", 0xFFFFFFFF, 1, 0);
@@ -1146,7 +1152,9 @@ Gfx *netplayCoopReport(Gfx *gdl)
     }
     gdl = reportLine(gdl, cx, &y, line, 0xE8C060FF, 1, 0);
     gdl = reportLine(gdl, cx, &y, "Hold Use: back to the room", 0xB0B0B0FF, 1, 0);
-    return combiner_bayer_lod_perspective(gdl);
+    gdl = combiner_bayer_lod_perspective(gdl);
+    PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);
+    return gdl;
 }
 
 /* Game thread, once per frame (libultra.c). Keeps the playback hook in place:

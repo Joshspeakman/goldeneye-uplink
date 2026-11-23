@@ -3884,7 +3884,6 @@ void set_open_close_solo_watch_menu_to1(void)
  * player holds it at a time. */
 s32 g_CoopWatchOwner = 0;
 extern int netplayCoopReportActive(void);   /* port/src/netplay.c: the network mission report is up */
-extern Gfx *netplayCoopReport(Gfx *gdl);
 
 static s32 coopPartnerInWatch(void)
 {
@@ -9680,9 +9679,7 @@ Gfx *maybe_mp_interface(Gfx *gdl)
 #ifdef PORT
     PORT_HUD_SCALE_END(gdl);
 #endif
-#ifdef PORT
-    gdl = netplayCoopReport(gdl);   /* network co-op: the end-of-mission report (port/src/netplay.c) */
-#endif
+
 #ifdef PORT
     PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);
 #endif
