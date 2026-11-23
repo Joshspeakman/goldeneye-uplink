@@ -80,6 +80,11 @@ void netProbeTick(void)
                 (int)p->bonddead, (int)p->crouchpos, fbits(p->crosshair_x_pos), fbits(p->crosshair_y_pos),
                 (int)p->cur_player_control_type_0);
     }
+    {
+        int guards = 0;
+        u32 w = netplayWorldHash(&guards);
+        fprintf(s_out, " | w=%08x g=%d", (unsigned)w, guards);
+    }
     fputc('\n', s_out);
     if ((s_line & 63) == 0) fflush(s_out);
 

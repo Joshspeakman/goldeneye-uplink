@@ -545,6 +545,10 @@ void lvlStageLoad(s32 stage)
             }
 
             set_cur_player(saved);
+            {
+                extern void netplayCoopOptions(void);   /* port/src/netplay.c: a network mission's options are the match's, not this PC's save file's */
+                netplayCoopOptions();
+            }
         }
 #endif
 

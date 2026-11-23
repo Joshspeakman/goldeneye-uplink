@@ -394,7 +394,7 @@ f32 portFovYScaleFactor(void)
  * widest view (16:9 at the game's own FOV) when the window is wider or
  * FovScale > 100; 1 = AI sees the full rendered view (the PD-port model). */
 static int cfgAIWideView = 0;
-int portAIWideView(void) { return cfgAIWideView; }
+int portAIWideView(void) { return netplayAspect() > 0.0f ? 0 : cfgAIWideView; }   /* a network match: the same on every PC */
 
 /* D443 (D357): horizontal FOV in degrees for a Video.FovScale percent, for the
  * settings display only. Mirrors portScaleFovY + the gameplay projection:

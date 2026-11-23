@@ -121,6 +121,8 @@ static char s_statusPath[512];
 static float s_aspect;        /* 0 = none */
 static float s_fovScale;      /* 0 = none; 1.0 = 100 % */
 static int s_optLen = -1, s_optWeap = -1, s_optAim = -1, s_optSeat = -1;
+static int s_optCoop;         /* the match is a co-op mission (solo stage, started with -level_XX) */
+static int s_optGod;          /* tests: players are topped up every tick, so generated input survives a mission */
 static int s_optChars[4] = { -1, -1, -1, -1 };
 static int s_optHcap[4] = { -1, -1, -1, -1 };
 
@@ -164,6 +166,8 @@ static void parseOpts(const char *o)
         else if (!strcmp(tok, "aim")) s_optAim = (int)strtol(eq, NULL, 10);
         else if (!strcmp(tok, "seed")) { s_seed = SDL_strtoull(eq, NULL, 10); s_haveSeedEnv = 1; }
         else if (!strcmp(tok, "seat")) s_optSeat = (int)strtol(eq, NULL, 10);
+        else if (!strcmp(tok, "coop")) s_optCoop = (int)strtol(eq, NULL, 10) != 0;
+        else if (!strcmp(tok, "god")) s_optGod = (int)strtol(eq, NULL, 10) != 0;
         else if (!strcmp(tok, "chars")) parseList(eq, s_optChars);
         else if (!strcmp(tok, "hcap")) parseList(eq, s_optHcap);
         else if (!strcmp(tok, "fov")) {
@@ -265,6 +269,75 @@ void netplayMatchOptions(void)
     sysLogPrintf(LOG_INFO, "netplay: match options len=%d weap=%d aim=%d chars=%d.%d.%d.%d hcap=%d.%d.%d.%d",
                  s_optLen, s_optWeap, s_optAim, s_optChars[0], s_optChars[1], s_optChars[2], s_optChars[3],
                  s_optHcap[0], s_optHcap[1], s_optHcap[2], s_optHcap[3]);
+}
+
+/* A co-op mission over the network (GE_NETOPTS coop=1). */
+int netplayCoop(void)
+{
+    return netplayActive() && s_optCoop;
+}
+
+/* lv.c, after a co-op mission loaded the save file's options: every PC plays a
+ * network mission with the same ones (the save file is each PC's own). Sight
+ * and auto-aim on, ammo shown, look-ahead off, hold to aim, full screen. */
+void netplayCoopOptions(void)
+{
+    extern void cur_player_set_autoaim(u32 v);
+    extern void cur_player_set_lookahead(u32 v);
+    extern void cur_player_set_aim_control(u32 v);
+    extern void cur_player_set_sight_onscreen_control(u32 v);
+    extern void cur_player_set_ammo_onscreen_setting(u32 v);
+    extern void cur_player_set_screen_setting(u32 v);
+    extern void set_cur_player_look_vertical_inverted(u32 v);
+    extern void set_cur_player(s32 playernum);
+    extern s32 get_cur_playernum(void);
+    s32 saved;
+
+    if (!netplayCoop()) return;
+    saved = get_cur_playernum();
+    for (s32 p = 0; p < getPlayerCount(); p++) {
+        set_cur_player(p);
+        cur_player_set_autoaim(1);
+        cur_player_set_sight_onscreen_control(1);
+        cur_player_set_ammo_onscreen_setting(1);
+        cur_player_set_lookahead(0);
+        cur_player_set_aim_control(0);
+        cur_player_set_screen_setting(0);
+        set_cur_player_look_vertical_inverted(0);
+    }
+    set_cur_player(saved);
+    sysLogPrintf(LOG_INFO, "netplay: co-op mission, %d players, shared options set", (int)getPlayerCount());
+}
+
+/* Guards and objectives, for the state check and the trace: a mission can
+ * drift in a guard long before a player differs. By field, not by struct:
+ * the guard record is laid out differently on Windows and macOS. */
+u32 netplayWorldHash(int *guards)
+{
+    extern ChrRecord *g_ChrSlots;
+    extern s32 g_NumChrSlots;
+    extern s32 objectiveGetCount(void);   /* get_status_of_objective comes with the game headers */
+    u32 h = 0x9747b28cU;
+    int n = 0;
+
+    for (s32 i = 0; i < g_NumChrSlots; i++) {
+        ChrRecord *c = &g_ChrSlots[i];
+        u32 v[5];
+        if (c->model == NULL || c->prop == NULL) continue;
+        n++;
+        memcpy(&v[0], &c->prop->pos.f[0], 4);
+        memcpy(&v[1], &c->prop->pos.f[1], 4);
+        memcpy(&v[2], &c->prop->pos.f[2], 4);
+        memcpy(&v[3], &c->damage, 4);
+        v[4] = ((u32)(u16)c->chrnum << 16) | ((u32)(u8)c->actiontype << 8) | (u8)c->sleep;
+        for (int k = 0; k < 5; k++) h = h * 0x01000193U ^ v[k];
+    }
+    if (getPlayerCount() >= 1 && g_playerPointers[0] && g_playerPointers[0]->prop) {
+        s32 count = objectiveGetCount();
+        for (s32 i = 0; i < count && i < 16; i++) h = h * 0x01000193U ^ (u32)get_status_of_objective(i);
+    }
+    if (guards) *guards = n;
+    return h;
 }
 
 /* random.c randomSetSeed (boot): 1 = a network match's seed was written. */
@@ -652,7 +725,7 @@ static u32 stateHash(void)
         memcpy(&v[6], &p->bondarmour, 4);
         for (int k = 0; k < 7; k++) h = mix(h ^ v[k]);
     }
-    return h;
+    return mix(h ^ netplayWorldHash(NULL));
 }
 
 /* Blocks the game thread until this tick's frame is here. */
@@ -739,6 +812,12 @@ static s32 netPlayback(struct contsample *samples, s32 last)
             portContLatest(pads);
         } else {
             runTick(recs);
+            if (s_optGod) {
+                for (int s = 0; s < s_players; s++) {
+                    struct player *p = g_playerPointers[s];
+                    if (p && !p->bonddead) { p->bondhealth = 1.0f; p->bondarmour = 1.0f; }
+                }
+            }
             for (int s = 0; s < MAXCONTROLLERS; s++) {
                 pads[s] = recs[s].pad;
                 if (s < s_players) inputNetApply(s, &recs[s].x);

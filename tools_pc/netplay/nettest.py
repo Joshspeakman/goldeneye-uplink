@@ -280,6 +280,9 @@ def main():
     ap.add_argument("--scenario", type=int, default=0)
     ap.add_argument("--weapons", type=int, default=5)
     ap.add_argument("--length", type=int, default=2)
+    ap.add_argument("--mission", default="", help="co-op: the solo level number, as in -level_XX (33 Dam, 34 Facility...)")
+    ap.add_argument("--difficulty", type=int, default=0, help="co-op: 0 Agent, 1 Secret Agent, 2 00 Agent")
+    ap.add_argument("--god", action="store_true", help="players are topped up every tick (generated input survives)")
     ap.add_argument("--aspect", default="16:9")
     ap.add_argument("--fov", type=int, default=100)
     ap.add_argument("--delay", type=int, default=0)
@@ -352,6 +355,12 @@ def main():
             "GE_MPVIRT": "3",
             "GE_NETPROBE": str(trace),
         })
+        game_args = []
+        if args.mission:
+            del env["GE_STARTMP"]
+            env["GE_COOP"] = "1"
+            env["GE_NETOPTS"] += ",coop=1" + (",god=1" if args.god else "")
+            game_args = [f"-level_{args.mission}"] + ([f"-hard{args.difficulty}"] if args.difficulty else [])
         if args.input == "fuzz":
             env["GE_NETFUZZ"] = str(100 + i * 77)
         elif args.input == "script":
@@ -359,7 +368,7 @@ def main():
             env["GE_INPUTSCRIPT_MS"] = "1"
         env.update(per_env[n])
         out = open(logf, "w")
-        procs.append((n, subprocess.Popen([str(box / exe.name)], cwd=box, env=env, stdout=out, stderr=subprocess.STDOUT,
+        procs.append((n, subprocess.Popen([str(box / exe.name)] + game_args, cwd=box, env=env, stdout=out, stderr=subprocess.STDOUT,
                                           creationflags=(0 if args.show else 0x08000000) if os.name == "nt" else 0), out))
         time.sleep(0.3)
 
