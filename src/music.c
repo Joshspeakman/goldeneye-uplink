@@ -828,30 +828,51 @@ void musicSeqPlayerInit(void)
 }
 
 #ifdef PORT
-/* FORK-N4: the wait for a sequence player to stop, made safe. musicTrackNStop
- * only sends a stop when the player's state already reads "playing". A play
- * sent just before (a fade-in on the stage's last frames, say) has not
- * changed the state yet, so no stop is sent; the play then lands, the player
- * runs with nothing left to stop it, and the game's own `while
- * (alCSPGetState(...));` never ends. On the cartridge the title screen sits
- * between two stages and hides this; a co-op session loads one mission
- * straight after another and hung in Jungle -> Control on two machines at
- * the same tick. So: while waiting, a player found playing is stopped from
- * here; and the wait sleeps instead of spinning, which also lets the audio
- * thread get on with it. */
+/* FORK-N4: the wait for a sequence player to stop, made safe. The game's own
+ * wait is `while (alCSPGetState(seqp));`, and it can last as long as it likes:
+ *
+ * - musicTrackNStop only sends a stop when the player's state already reads
+ *   "playing". A play sent just before (a fade-in on the stage's last frames)
+ *   has not changed the state yet, so no stop is sent; the play then lands
+ *   and nothing is left to stop the player.
+ * - A stop goes "stopping" at once, but the event that ends it
+ *   (AL_SEQP_STOP_EVT) is queued behind everything already in the player's
+ *   queue (AL_EVTQ_END), and that can be many seconds away. The voices have
+ *   long been released by then (KILL_TIME, 50 ms).
+ *
+ * On the cartridge the title screen sits between two stages and the wait is
+ * rarely noticed; a co-op session loads one mission straight after another
+ * and stopped for 20 s and more at Jungle -> Control and at the Aztec load, on
+ * both machines. So: a player found playing is stopped from here, a player
+ * still "stopping" after 150 ms gets its ending event now instead of at the
+ * end of the queue, and the wait sleeps instead of spinning. */
 static void musicWaitStopped(ALCSPlayer *seqp)
 {
     extern void sysSleep(u32 micros);
-    s32 n = 0;
+    s32 ms = 0;
+    s32 stopping = 0;
 
     while (alCSPGetState(seqp) != AL_STOPPED)
     {
-        if (alCSPGetState(seqp) == AL_PLAYING && (n % 50) == 0)
+        s32 state = alCSPGetState(seqp);
+
+        if (state == AL_PLAYING && (ms % 50) == 0)
         {
             alCSPStop(seqp);
         }
-        n++;
+        if (state == AL_STOPPING && ++stopping >= 150 && (stopping % 50) == 0)
+        {
+            ALEvent evt;
+
+            evt.type = AL_SEQP_STOP_EVT;
+            alEvtqPostEvent(&seqp->evtq, &evt, 0);
+        }
+        ms++;
         sysSleep(1000);
+    }
+    if (ms >= 150)
+    {
+        osSyncPrintf("music: a sequence player took %d ms to stop\n", (int)ms);
     }
 }
 #endif
