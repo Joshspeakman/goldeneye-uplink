@@ -276,10 +276,31 @@ s32 portHudScalePercent(void)
     return cfgHudScale;
 }
 
+/* Netplay (port/src/netplay.c): the picture shape and field of view feed the
+ * simulation (aiming, projectiles), so in a network match every PC uses the
+ * match's values instead of its own window and settings: native widescreen at
+ * the match's aspect, the match's FOV percent. The output rect is forced to
+ * the same shape (videoOutputAspect), with bars on a monitor of another shape.
+ * netplayAspect() is 0 outside a network session. */
+extern float netplayAspect(void);
+extern float netplayFovScale(void);
+static f32 simAspect(void)
+{
+    f32 n = netplayAspect();
+    return n > 0.0f ? n : gfx_current_dimensions.aspect_ratio;
+}
+static int simWidescreenAuto(void) { return netplayAspect() > 0.0f ? 1 : cfgWidescreenAuto; }
+static int simNativeWidescreen(void) { return netplayAspect() > 0.0f ? 1 : cfgNativeWidescreen; }
+static f32 simFovScale(void)
+{
+    f32 n = netplayFovScale();
+    return n > 0.0f ? n : portFovScale;
+}
+
 f32 portNativeAspect(void)
 {
-    f32 a = gfx_current_dimensions.aspect_ratio;
-    if (!cfgNativeWidescreen || a < 0.01f) {
+    f32 a = simAspect();
+    if (!simNativeWidescreen() || a < 0.01f) {
         return 0.0f;
     }
     if (a < 0.5f) { a = 0.5f; }
@@ -299,12 +320,13 @@ f32 portScaleFovY(f32 fovy, s32 isTitleScreen)
          * the projection aspect; the Phase-4 vertical boost below was the
          * stretch-era compensation and would double-count, so it is skipped
          * (vertical FOV stays the game's, as in the PD port). */
-        if (cfgWidescreenAuto && !cfgNativeWidescreen &&
-            gfx_current_dimensions.aspect_ratio > 0.01f) {
-            fovy *= sqrtf(gfx_current_dimensions.aspect_ratio / (4.0f / 3.0f));
+        const f32 fs = simFovScale();
+        if (simWidescreenAuto() && !simNativeWidescreen() &&
+            simAspect() > 0.01f) {
+            fovy *= sqrtf(simAspect() / (4.0f / 3.0f));
         }
-        if (portFovScale > 0.4f && portFovScale < 2.01f && portFovScale != 1.0f) {
-            fovy *= portFovScale;
+        if (fs > 0.4f && fs < 2.01f && fs != 1.0f) {
+            fovy *= fs;
         }
     }
     if (fovy > 160.0f)    { fovy = 160.0f; }
@@ -349,12 +371,13 @@ f32 portLodScaleOwnFov(void)
 f32 portFovYScaleFactor(void)
 {
     f32 k = 1.0f;
-    if (cfgWidescreenAuto && !cfgNativeWidescreen &&
-        gfx_current_dimensions.aspect_ratio > 0.01f) {
-        k *= sqrtf(gfx_current_dimensions.aspect_ratio / (4.0f / 3.0f));
+    const f32 fs = simFovScale();
+    if (simWidescreenAuto() && !simNativeWidescreen() &&
+        simAspect() > 0.01f) {
+        k *= sqrtf(simAspect() / (4.0f / 3.0f));
     }
-    if (portFovScale > 0.4f && portFovScale < 2.01f && portFovScale != 1.0f) {
-        k *= portFovScale;
+    if (fs > 0.4f && fs < 2.01f && fs != 1.0f) {
+        k *= fs;
     }
     return k;
 }
@@ -523,12 +546,12 @@ f32 portRoomPoolScale(void)
         return scale;
     }
 
-    t = portFovScale;
+    t = simFovScale();
     /* D334: native widescreen widens the horizontal frustum too (via the
      * projection aspect instead of the vertical boost), so it admits the same
      * extra side rooms and keeps the pool bump. */
-    if ((cfgWidescreenAuto || cfgNativeWidescreen) && gfx_current_dimensions.aspect_ratio > 0.01f) {
-        t *= sqrtf(gfx_current_dimensions.aspect_ratio / (4.0f / 3.0f));
+    if ((simWidescreenAuto() || simNativeWidescreen()) && simAspect() > 0.01f) {
+        t *= sqrtf(simAspect() / (4.0f / 3.0f));
     }
     if (t > scale) { scale = t; }
 
@@ -1372,6 +1395,7 @@ void videoDestroy(void)
 extern int get_screen_ratio(void);
 static float videoOutputAspect(void)
 {
+    if (netplayAspect() > 0.0f) return netplayAspect();   /* network match: the match's shape */
     switch (cfgAspectMode) {
     case 1:   /* Original: the console's own shape */
         return get_screen_ratio() == 1 /* SCREEN_RATIO_16_9 */ ? (16.0f / 9.0f) : (4.0f / 3.0f);

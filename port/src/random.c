@@ -142,6 +142,14 @@ void randomSetSeed(u32 seed)
         }
     }
 #endif
+#ifdef PORT
+    /* A network match: every PC boots from the match's seed (netplay.c), so
+     * whatever the front end draws before the stage load is the same too. */
+    {
+        extern int netplayBootSeed(u64 *seed);
+        if (netplayBootSeed(&g_randomSeed)) return;
+    }
+#endif
     g_randomSeed = (u64)seed + 1;   /* daddiu $a0,$a0,1; sd $a0, g_randomSeed */
 #ifdef PORT
     if (getenv("GE_D318R") != NULL)

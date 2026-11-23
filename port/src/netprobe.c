@@ -19,6 +19,7 @@
 #include "player.h"
 #include "system.h"
 #include "netprobe.h"
+#include "netplay.h"
 
 extern s32 g_ClockTimer;
 extern s32 g_GlobalTimer;
@@ -58,16 +59,17 @@ void netProbeTick(void)
     s32 n = getPlayerCount();
     if (n < 1 || n > 4 || !g_playerPointers[0] || !g_playerPointers[0]->prop) return;
 
-    fprintf(s_out, "%ld gt=%d ck=%d seed=%016llx", s_line++, (int)g_GlobalTimer, (int)g_ClockTimer,
+    fprintf(s_out, "%ld gt=%d nt=%ld ck=%d seed=%016llx", s_line++, (int)g_GlobalTimer, netplayTick(), (int)g_ClockTimer,
             (unsigned long long)g_randomSeed);
     for (s32 i = 0; i < n; i++) {
         struct player *p = g_playerPointers[i];
         if (!p || !p->prop) { fputs(" | -", s_out); continue; }
-        fprintf(s_out, " | b=%04x s=%d,%d pos=%08x,%08x,%08x th=%08x va=%08x hp=%08x ar=%08x dead=%d",
+        fprintf(s_out, " | b=%04x s=%d,%d pos=%08x,%08x,%08x th=%08x va=%08x hp=%08x ar=%08x dead=%d cr=%d cx=%08x cy=%08x st=%d",
                 (unsigned)joyGetButtons((s8)i, 0xFFFF), (int)joyGetStickX((s8)i), (int)joyGetStickY((s8)i),
                 fbits(p->prop->pos.f[0]), fbits(p->prop->pos.f[1]), fbits(p->prop->pos.f[2]),
                 fbits(p->vv_theta), fbits(p->vv_verta), fbits(p->bondhealth), fbits(p->bondarmour),
-                (int)p->bonddead);
+                (int)p->bonddead, (int)p->crouchpos, fbits(p->crosshair_x_pos), fbits(p->crosshair_y_pos),
+                (int)p->cur_player_control_type_0);
     }
     fputc('\n', s_out);
     if ((s_line & 63) == 0) fflush(s_out);

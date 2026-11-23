@@ -6,6 +6,13 @@ int netplayActive(void);      /* a netplay mode is switched on */
 int netplayFixedStep(void);   /* frametiming.c: force a time step of exactly 1 */
 void netplayGameTick(void);   /* game thread, once per frame */
 long netplayTick(void);       /* current match tick, -1 outside a match */
-void netplayShutdown(void);   /* exit: log a summary */
+void netplayShutdown(void);   /* exit: log a summary, close the connection */
+float netplayAspect(void);    /* video.c: the match's picture shape, 0 = this PC's own */
+float netplayFovScale(void);  /* video.c: the match's field-of-view scale, 0 = this PC's own */
+void netplayStageLoad(int stage);  /* lv.c: seed the stage load */
+void netplayMatchOptions(void);   /* lv.c: apply the match's options at the title stage */
+int netplayOwnScreen(void);   /* bondview2.c: lay each player's view out as the whole screen */
+int netplayHidesPlayer(int playernum);   /* lv.c: run this player's pass without showing it */
+int netplayViewPlayer(void);  /* the player this PC shows, -1 = split screen */
 
 #endif

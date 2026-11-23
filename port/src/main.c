@@ -34,6 +34,7 @@
 #include "input.h"
 #include "mixer.h"
 #include "crash.h"
+#include "netplay.h"
 #include "thread_config.h"
 #include "game/language.h" /* D295/M-148: JPN glyph-cache types + j_text_trigger */
 
@@ -86,6 +87,7 @@ static void portAtExit(void)
     /* Clean-exit only (exit(0) from videoPumpEvents). Crash/fatal paths call
      * abort(), which does not run atexit handlers. */
     inputRumbleStopAll();   /* D493: no pad left rumbling after exit */
+    netplayShutdown();      /* network match: summary line, status file, close the connection */
     videoSaveWindowState();
     configSave();
     /* D632: release the GPU context while the process is alive (needs the

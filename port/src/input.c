@@ -308,10 +308,47 @@ static int mpInputMode = 0;
 static int nRealPads   = 0;
 extern s32 getPlayerCount(void);
 
+/* Netplay (port/src/netplay.c): in a network match this PC has exactly one
+ * player, in seat s_netSeat. The devices are mapped as in solo play (keyboard,
+ * mouse and the first pad all drive controller 0), every player-struct read
+ * goes to that seat's player, and nothing here writes the simulation: the
+ * writes this file makes in solo play (direct look, the aim crosshair, the
+ * crouch stance, the control style) are collected into s_netPend instead and
+ * travel with the pad state in the match's per-tick record, to be applied on
+ * every PC by inputNetApply(). */
+static SDL_atomic_t s_netSeatA = { -1 };
+static SDL_SpinLock s_netLock;
+static InputNetExtra s_netPend;      /* since the last inputNetTake() */
+static int s_netCrouchWant;          /* level: the port stance is held */
+static int s_netAimLive;             /* level: aimGepdCompute wrote this poll */
+static f32 s_netAim[4];
+static int s_netStyleWant;           /* 0 none, else INPUT_NET_STYLE_* */
+static int inputNet(void)
+{
+    return SDL_AtomicGet(&s_netSeatA) >= 0;
+}
+/* Split-screen device routing: several players on this PC. Never in a network
+ * match (one player per PC). */
 static int inputMpSplit(void)
 {
+    if (inputNet()) return 0;
     return current_menu == GE_MENU_RUN_STAGE && getPlayerCount() >= 2;
 }
+/* The game-call ban of a 2+ player stage (see the note above padTriggerPct):
+ * split-screen and network matches alike. */
+static int inputMpStage(void)
+{
+    return inputNet() || inputMpSplit();
+}
+static void netLookAdd(f32 dTheta, f32 dVerta)
+{
+    SDL_AtomicLock(&s_netLock);
+    s_netPend.dTheta += dTheta;
+    s_netPend.dVerta += dVerta;
+    SDL_AtomicUnlock(&s_netLock);
+}
+static struct { int on; f32 x, y; } s_netPd[4];   /* game thread: each seat's mouse-aim turn this tick */
+static int s_netCrouchOn[4];                      /* game thread: the port stance is applied to the seat */
 
 /* DNEW-mp-1 (issue #99): pad SEATS. pads[] is indexed by seat, not by SDL
  * device index. A seat is taken in connection order (boot: SDL device order)
@@ -370,6 +407,10 @@ static SDL_GameController *slotPad(int idx)
 static int s_slot = -1;
 static struct player *slotPlayer(void)
 {
+    {
+        int ns = SDL_AtomicGet(&s_netSeatA);
+        if (ns >= 0) return ns < 4 ? g_playerPointers[ns] : NULL;
+    }
     if (s_slot >= 0 && s_slot < 4 && inputMpSplit() && g_playerPointers[s_slot])
         return g_playerPointers[s_slot];
     return g_CurrentPlayer;
@@ -500,12 +541,15 @@ static int  padPreset[MAX_PADS] = {0};           /* D518: per-seat (Input.PadPre
  * 0 = legacy 1.1/HONEY + D166 digital pulse.
  * (D498: declared here so the stick-style helpers below can read it.) */
 static int naturalPitchMode = 1;                 /* Input.NaturalPitch */
-static int controlScheme = 0;                    /* D513 Input.ControlScheme: 0 Modern (port forces the style), 1 OG (the game's own selection is honoured) */
+static int controlSchemeCfg = 0;                    /* D513 Input.ControlScheme: 0 Modern (port forces the style), 1 OG (the game's own selection is honoured) */
 /* D513 accessor (#145): watchsettings.c gates D564's pin of the game's own
  * "Look up/down" value on this: in the Modern scheme the port's Invert
  * look rows own the inversion; in Original the game's watch setting is
  * the live control (the game honours it in bondview2's stick-pitch path),
  * so it must stay user-settable there. */
+/* A network match always runs the Modern scheme: the Original scheme lets
+ * local settings write game options, which every PC would have to share. */
+#define controlScheme (controlSchemeCfg && !inputNet())
 int inputControlScheme(void) { return controlScheme; }
 /* D645: Original scheme -- F10 "Invert look" mirrors the game's own
  * "Look up/down" (watchsettings.c keeps the two in sync both ways). */
@@ -1039,7 +1083,7 @@ static double aimEdgeThreshold(void) { return aimRange ? 0.75 : (double)GEPD_EDG
  * slot player's own zoominfovy there. Solo: exactly viGetFovY(), as before. */
 static f32 slotFovY(void)
 {
-    if (inputMpSplit() && s_slot >= 0) {
+    if (inputMpStage() && s_slot >= 0) {
         struct player *p = slotPlayer();
         if (p != NULL && p->zoominfovy > 0.0f)
             return p->zoominfovy;
@@ -1942,6 +1986,9 @@ static void inputDropCrouch(void)
 {
     /* The engine can take over the stance (tank, respawn, etc.) between
      * polls; do not undo its new value or write into a different player. */
+    if (inputNet()) {
+        s_netCrouchWant = 0;   /* network match: inputNetApply stands the player up on every PC */
+    } else
     if (s_crouchApplied && slotPlayer() == s_crouchPlayer &&
         slotPlayer()->crouchpos == CROUCH_SQUAT)
         slotPlayer()->crouchpos = CROUCH_STAND;
@@ -2271,7 +2318,7 @@ static int inputCanUseGameplayActions(int menuMode)
  * from a gun selects the lowest gadget; the next press wraps the list. */
 static void inputCycleGadget(void)
 {
-    if (inputMpSplit()) return;   /* D419: acts on g_CurrentPlayer; solo only */
+    if (inputMpStage()) return;   /* D419: acts on g_CurrentPlayer; solo only */
     struct player *p = slotPlayer();
     if (!p || !p->ptr_inventory_first_in_cycle) return;
 
@@ -2307,6 +2354,14 @@ unsigned inputComputePad(int idx, signed char *stick_x, signed char *stick_y)
         if (stick_y) *stick_y = 0;
         return 0;
     }
+    if (inputNet()) {
+        if (idx > 0) {   /* network match: this PC has one player, on controller 0 */
+            if (stick_x) *stick_x = 0;
+            if (stick_y) *stick_y = 0;
+            return 0;
+        }
+        s_netAimLive = 0;
+    }
     s_slot = idx;
     r = inputComputePadSlot(idx, stick_x, stick_y);
     s_slot = -1;
@@ -2326,7 +2381,10 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
         (idx == 0 || idx < getPlayerCount())) {   /* D416: each slot rewrites only its own player's style */
         int wantSolitare = stickSolitare(idx) ? CONTROLLER_CONFIG_SOLITARE_ : CONTROLLER_CONFIG_HONEY_;   /* D498, D518 */
         struct player *sp = slotPlayer();
-        if (controlScheme) {
+        if (inputNet()) {
+            /* network match: the style travels in the tick record (Modern scheme only) */
+            if (idx == 0) s_netStyleWant = wantSolitare == CONTROLLER_CONFIG_SOLITARE_ ? INPUT_NET_STYLE_SOLITARE : INPUT_NET_STYLE_HONEY;
+        } else if (controlScheme) {
             /* D513 OG controls: the port never writes the style; the game's own
              * selection (watch / save / MP setup) stands. Log each change once. */
             static int lastStyle[4] = { -1, -1, -1, -1 };
@@ -2615,7 +2673,7 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
         s_tankBoardLock = (g_PlayerIsInTank == 1 &&
                            g_EnterTankAudioState == TANK_RUN_STATE_NOT_RUNNING);
         if (playable) {
-            if (useNow && !s_useHeldPrev && !tankState && inputMpSplit()) {
+            if (useNow && !s_useHeldPrev && !tankState && inputMpStage()) {
                 button |= GE_CONT_B;   /* D419: native use (+ reload fallback); no cross-thread game call in a match */
             } else if (useNow && !s_useHeldPrev && !tankState) {
                 bool empty = bond_interact_object();
@@ -2632,7 +2690,7 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
         }
         if (useNow && !s_useHeldPrev && tankState && !s_tankBoardLock)
             button |= GE_CONT_B;
-        if (reloadNow && !s_reloadHeldPrev && playable && inputMpSplit()) {
+        if (reloadNow && !s_reloadHeldPrev && playable && inputMpStage()) {
             button |= GE_CONT_B;
         } else if (reloadNow && !s_reloadHeldPrev && playable) {
             attempt_reload_item_in_hand(GUNRIGHT);
@@ -3059,7 +3117,7 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
             PadMapCtx pc;
             PadMapOut po;
             pc.facePlayable = (idx == 0 || inputMpSplit()) && inputCanUseGameplayActions(padMenuMode);
-            pc.slotNative = (idx > 0 || inputMpPadsOwnP1());
+            pc.slotNative = (idx > 0 || inputMpPadsOwnP1() || inputNet());
             pc.southpaw = padSouthpaw;
             pc.orig = controlScheme;   /* D643 */
             pc.tank = !pc.facePlayable && idx == 0 && !padMenuMode && g_PlayerIsInTank == 1 &&
@@ -3123,7 +3181,8 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
              * axis ONLY while aiming; hipfire still crouches by stance alone. */
             if (!weaponBlocks && (p->insightaimmode || (button & (GE_CONT_R | GE_CONT_L))))
                 button |= GE_CONT_D;
-            p->crouchpos = CROUCH_SQUAT;
+            if (inputNet()) s_netCrouchWant = 1;
+            else p->crouchpos = CROUCH_SQUAT;
             if (!s_crouchApplied && configGetInputLog())
                 sysLogPrintf(LOG_NOTE, "GE_INPUTLOG free crouch applied (aim=%d, weapon disables crouch=%d)",
                              p->insightaimmode, weaponBlocks);
@@ -3486,6 +3545,7 @@ void inputRescanPads(void)
 int inputRumbleSupported(int idx)
 {
     if (idx < 0 || idx >= MAX_PADS) return 0;
+    if (inputNet()) return 0;   /* the same on every PC, whatever pad is plugged in */
     if (inputMpSplit() && inputMpKbmP1()) return idx >= 1 ? padRumbleOn[idx - 1] : 0;
     return padRumbleOn[idx];
 }
@@ -3497,6 +3557,7 @@ static SDL_atomic_t s_rumbleStopped;
 void inputRumble(int idx, f32 strength, f32 time)
 {
     if (SDL_AtomicGet(&s_rumbleStopped)) return;
+    if (inputNet()) return;   /* network match: no rumble yet (the game addresses the seat, the pad is controller 0) */
     if (idx < 0 || idx >= MAX_PADS) return;
     SDL_GameController *rpad = slotPad(idx);
     const int rIdx = (inputMpSplit() && inputMpKbmP1()) ? idx - 1 : idx;
@@ -3655,12 +3716,17 @@ static void aimGepdEdgeScroll(void)
          * accumulator unbounded. Wrapping turned a small negative edge-scroll
          * step into a one-tick +360 spike in the raw value (D194 playtest log,
          * line 534: cam 0.5 -> 359.7). */
+        if (inputNet()) netLookAdd((f32) aimx * scale, 0.0f);
+        else
         p->vv_theta += (f32) aimx * scale;
     }
     if (aimy != 0.0) {
+        if (inputNet()) netLookAdd(0.0f, -((f32) aimy * scale));
+        else {
         p->vv_verta -= (f32) aimy * scale;   /* crosshair low -> look down */
         if (p->vv_verta >  90.0f) p->vv_verta =  90.0f;
         if (p->vv_verta < -90.0f) p->vv_verta = -90.0f;
+        }
     }
 }
 
@@ -3684,10 +3750,18 @@ static int aimGepdCompute(double dxPx, double dyLook)
 
     /* Crosshair + gun/arm pose (GEPD formulas, RATIOFACTOR=1 for our 4:3
      * viewport; failsafe weapon offsets 0.15/0 as in goldeneye.c). */
+    if (inputNet()) {
+        s_netAim[0] = (f32) (AIMS.crossX * aimRangeScale());
+        s_netAim[1] = (f32) (AIMS.crossY * aimRangeScale());
+        s_netAim[2] = (f32) (AIMS.crossX * (1.11f + 0.15f * 1.5f) + fovratio - 1.0f);
+        s_netAim[3] = (f32) (AIMS.crossY * 1.11f + fovratio - 1.0f);
+        s_netAimLive = 1;
+    } else {
     p->crosshair_x_pos = (f32) (AIMS.crossX * aimRangeScale());   /* D338 */
     p->crosshair_y_pos = (f32) (AIMS.crossY * aimRangeScale());
     p->gun_azimuth_angle   = (f32) (AIMS.crossX * (1.11f + 0.15f * 1.5f) + fovratio - 1.0f);
     p->gun_azimuth_turning = (f32) (AIMS.crossY * 1.11f + fovratio - 1.0f);
+    }
 
     aimGepdEdgeScroll();
 
@@ -3748,6 +3822,12 @@ static SDL_atomic_t s_swayThetaMdeg[4];
 
 static void swayFeedTheta(double deg)
 {
+    if (inputNet()) {   /* network match: fed for every seat by inputNetApply */
+        SDL_AtomicLock(&s_netLock);
+        s_netPend.sway += (f32)deg;
+        SDL_AtomicUnlock(&s_netLock);
+        return;
+    }
     SDL_AtomicAdd(&s_swayThetaMdeg[(s_slot > 0 && s_slot < 4) ? s_slot : 0],
                   (int)lround(deg * 1000.0));
 }
@@ -3812,6 +3892,10 @@ static int hipDirectCompute(double dxPx, double dyLook)
      * caller before dt-scaling, same as every other consumer of dyLook) --
      * do not re-apply either here. */
     s_hipThetaDegOut = dxPx * 0.1 * sens * scale;
+    if (inputNet()) {
+        netLookAdd((f32) s_hipThetaDegOut, -((f32) (dyLook * 0.1 * sens * scale)));
+        return 1;
+    }
     p->vv_theta += (f32) s_hipThetaDegOut;
     p->vv_verta -= (f32) (dyLook * 0.1 * sens * scale);
     if (p->vv_verta >  90.0f) p->vv_verta =  90.0f;
@@ -3866,6 +3950,13 @@ static int padDirectCompute(int dx, int dy)
     v = (double)dx / 70.0;   /* analogTurn = raw stick \u00b1 5, /70 -- bondview2.c:6222 */
     if (v > 1.0) v = 1.0; else if (v < -1.0) v = -1.0;
     if (v >= 0.0) v *= v; else v = -v * v;
+    if (inputNet()) {
+        double w = (double)dy / 70.0;
+        if (w > 1.0) w = 1.0; else if (w < -1.0) w = -1.0;
+        if (w >= 0.0) w *= w; else w = -w * w;
+        netLookAdd((f32) (v * k * 3.5), -((f32) (w * k * 3.5)));
+        return 1;
+    }
     p->vv_theta += (f32) (v * k * 3.5);
 
     v = (double)dy / 70.0;   /* analogPitch, /70 -- bondview2.c:6161 */
@@ -3903,6 +3994,14 @@ int portMouseAimPdActive(void)
 
 int portMouseAimPdGetTurn(f32 *tx, f32 *ty)
 {
+    if (inputNet()) {   /* network match: every seat's turn comes from the tick record */
+        extern s32 get_cur_playernum(void);
+        s32 pn = get_cur_playernum();
+        if (pn < 0 || pn >= 4 || !s_netPd[pn].on) return 0;
+        if (tx) *tx = s_netPd[pn].x;
+        if (ty) *ty = s_netPd[pn].y;
+        return 1;
+    }
     if (!portMouseAimPdActive() || g_CurrentPlayer == NULL)
         return 0;
     if (inputMpSplit() && player_num != 0)   /* D416: the mouse owns player 0 only */
@@ -3912,6 +4011,108 @@ int portMouseAimPdGetTurn(f32 *tx, f32 *ty)
     if (tx) *tx = (f32) (s_aimSt[0].crossX / GEPD_CROSSHAIR_LIMIT * aimRangeScale());   /* D338 */
     if (ty) *ty = (f32) (s_aimSt[0].crossY / GEPD_CROSSHAIR_LIMIT * aimRangeScale());
     return 1;
+}
+
+/* ------------------------------------------------------------------------
+ * Netplay hooks (port/src/netplay.c). See the note at s_netSeatA.
+ * ------------------------------------------------------------------------ */
+
+/* Game thread: the local player's seat while a network match runs, -1 otherwise. */
+void inputNetSeat(int seat)
+{
+    if (SDL_AtomicGet(&s_netSeatA) == seat) return;
+    SDL_AtomicLock(&s_netLock);
+    memset(&s_netPend, 0, sizeof s_netPend);
+    SDL_AtomicUnlock(&s_netLock);
+    s_netCrouchWant = 0;
+    s_netAimLive = 0;
+    s_netStyleWant = 0;
+    memset(s_netPd, 0, sizeof s_netPd);
+    memset(s_netCrouchOn, 0, sizeof s_netCrouchOn);
+    SDL_AtomicSet(&s_netSeatA, seat);
+}
+
+/* Game thread, once per tick: everything this PC's devices asked for since the
+ * last call, beyond the pad state itself. */
+void inputNetTake(InputNetExtra *out)
+{
+    SDL_AtomicLock(&s_netLock);
+    *out = s_netPend;
+    memset(&s_netPend, 0, sizeof s_netPend);
+    SDL_AtomicUnlock(&s_netLock);
+    out->flags = (unsigned char)s_netStyleWant;
+    if (s_netCrouchWant) out->flags |= INPUT_NET_CROUCH;
+    if (s_netAimLive) {
+        out->flags |= INPUT_NET_AIM;
+        memcpy(out->aim, s_netAim, sizeof out->aim);
+    } else if (portMouseAimPdActive()) {
+        out->flags |= INPUT_NET_PDTURN;
+        out->aim[0] = (f32) (s_aimSt[0].crossX / GEPD_CROSSHAIR_LIMIT * aimRangeScale());
+        out->aim[1] = (f32) (s_aimSt[0].crossY / GEPD_CROSSHAIR_LIMIT * aimRangeScale());
+    }
+}
+
+/* Game thread, once per tick and seat, on every PC with the same record: the
+ * writes inputComputePad makes itself in solo play. The gates are the direct
+ * paths' own (dead / watch / pause), re-checked here on the synced state. */
+void inputNetApply(int seat, const InputNetExtra *x)
+{
+    struct player *p;
+    int style = x->flags & INPUT_NET_STYLE_MASK;
+
+    if (seat < 0 || seat >= 4) return;
+    s_netPd[seat].on = 0;
+    p = g_playerPointers[seat];
+    if (!p) return;
+
+    if (style) {
+        int want = style == INPUT_NET_STYLE_SOLITARE ? CONTROLLER_CONFIG_SOLITARE_ : CONTROLLER_CONFIG_HONEY_;
+        if (p->cur_player_control_type_0 != want) {
+            /* mirror of options.c cur_player_set_control_type on the seat's own player */
+            p->cur_player_control_type_0 = want;
+            p->cur_player_control_type_1 = want;
+            p->cur_player_control_type_2 = (float)want;
+            p->neg_vspacing_for_control_type_entry = -((j_text_trigger ? 14 : 10) * want);
+            p->has_set_control_type_data = TRUE;
+        }
+    }
+
+    if (x->flags & INPUT_NET_CROUCH) {
+        if (!p->bonddead && p->outside_watch_menu && !p->pause_state && !p->mpmenuon) {
+            p->crouchpos = CROUCH_SQUAT;
+            s_netCrouchOn[seat] = 1;
+        }
+    } else if (s_netCrouchOn[seat]) {
+        if (p->crouchpos == CROUCH_SQUAT) p->crouchpos = CROUCH_STAND;
+        s_netCrouchOn[seat] = 0;
+    }
+
+    if (p->bonddead || !p->outside_watch_menu || p->pause_state != 0) return;
+
+    if (x->flags & INPUT_NET_AIM) {
+        p->crosshair_x_pos = x->aim[0];
+        p->crosshair_y_pos = x->aim[1];
+        p->gun_azimuth_angle = x->aim[2];
+        p->gun_azimuth_turning = x->aim[3];
+    } else if (x->flags & INPUT_NET_PDTURN) {
+        s_netPd[seat].on = 1;
+        s_netPd[seat].x = x->aim[0];
+        s_netPd[seat].y = x->aim[1];
+    }
+    if (x->dTheta != 0.0f) p->vv_theta += x->dTheta;
+    if (x->dVerta != 0.0f) {
+        p->vv_verta += x->dVerta;
+        if (p->vv_verta >  90.0f) p->vv_verta =  90.0f;
+        if (p->vv_verta < -90.0f) p->vv_verta = -90.0f;
+    }
+    if (x->sway != 0.0f) SDL_AtomicAdd(&s_swayThetaMdeg[seat], (int)lround((double)x->sway * 1000.0));
+}
+
+/* bondview2.c: the gun turn-lag accumulator is drained for every player in a
+ * network match (player 0 only otherwise, where the mouse is player 0's). */
+int portGunSwayAllPlayers(void)
+{
+    return inputNet();
 }
 
 /* ------------------------------------------------------------------------
@@ -4118,9 +4319,9 @@ static void padMapSelfTest(void)
             [PS_DLEFT] = GE_CONT_LEFT, [PS_DRIGHT] = GE_CONT_RIGHT,
             [PS_LT] = GE_CONT_R, [PS_RT] = GE_CONT_G };
         char savedN[MAX_PADS][NB_COUNT][32];
-        int savedCs = controlScheme, savedSouth = padSouthpaw, o1 = 1, o2 = 1, o3 = 1;
+        int savedCs = controlSchemeCfg, savedSouth = padSouthpaw, o1 = 1, o2 = 1, o3 = 1;
         memcpy(savedN, n64Str, sizeof(savedN));
-        controlScheme = 1;
+        controlSchemeCfg = 1;
         padSouthpaw = 1;   /* must be ignored in Original */
         for (int s2 = 0; s2 < MAX_PADS; s2++) {
             padPreset[s2] = 0;
@@ -4161,7 +4362,7 @@ static void padMapSelfTest(void)
                  scaleAxisN64(16384) == 40 && padStickAxis(5000, 7500) == scaleAxisN64(5000);
         sysLogPrintf(LOG_INFO, "GE_PADMAPTEST: original table (%d) remap/seat-independence (%d) unbound-fallback (%d) stick (%d)", o1, o2, o3, st);
         fail += !(o1 && o2 && o3 && st);
-        controlScheme = savedCs;
+        controlSchemeCfg = savedCs;
         padSouthpaw = savedSouth;
         memcpy(n64Str, savedN, sizeof(savedN));
     }
@@ -4235,7 +4436,7 @@ PD_CONSTRUCTOR static void inputConfigInit(void)
     configRegisterInt("Input.MouseSensitivity", &mouseSensitivity, 1, 500);  /* D238 */
     configRegisterInt("Input.MouseAimCurve", &aimCurveGamma, 50, 400);  /* D194(a), x100 */
     configRegisterInt("Input.NaturalPitch", &naturalPitchMode, 0, 1);  /* D194/D238 */
-    configRegisterInt("Input.ControlScheme", &controlScheme, 0, 1);    /* D513: 0 Modern, 1 OG controls */
+    configRegisterInt("Input.ControlScheme", &controlSchemeCfg, 0, 1);    /* D513: 0 Modern, 1 OG controls */
     configRegisterInt("Input.PadDeadzone", &padDeadzone, 0, 30000);  /* legacy; Wave A migrates to L/R */
     configRegisterInt("Input.PadDeadzoneL", &padDeadzoneL, 0, 30000);  /* Wave A: left (movement) stick */
     configRegisterInt("Input.PadDeadzoneR", &padDeadzoneR, 0, 30000);  /* Wave A: right (look) stick */

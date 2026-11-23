@@ -7622,7 +7622,8 @@ void MoveBond(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
              * equivalent yaw speed so the gun lags turns again (player 0 owns
              * the mouse). Defined in port/src/input.c. */
             extern float portGunSwayTheta(float dt);
-            if (get_cur_playernum() == 0)
+            extern int portGunSwayAllPlayers(void);   /* network match: every player has their own mouse */
+            if (get_cur_playernum() == 0 || portGunSwayAllPlayers())
                 sp14C_temp += portGunSwayTheta(g_GlobalTimerDelta);
         }
 #endif

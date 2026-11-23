@@ -321,6 +321,12 @@ void lvlStageLoad(s32 stage)
     struct player_data *player_data;
 
     g_CurrentStageToLoad = stage;
+#ifdef PORT
+    {
+        extern void netplayStageLoad(int stage);   /* port/src/netplay.c: a network match loads from the match's seed */
+        netplayStageLoad(stage);
+    }
+#endif
 
     // this if block pushes where g_CurrentStageToLoad gets loaded to the
     // top of the method. Maybe a debug log about which level is loaded.
@@ -427,6 +433,10 @@ void lvlStageLoad(s32 stage)
                     extern s32 scenario;
                     reset_mp_options_for_scenario((MPSCENARIOS)strtol(strchr(comma + 1, ',') + 1, NULL, 0));
                     osSyncPrintf("GE_STARTMP: scenario=%d\n", scenario);
+                }
+                {
+                    extern void netplayMatchOptions(void);   /* port/src/netplay.c: a network match's own options */
+                    netplayMatchOptions();
                 }
                 selected_stage = multi_stage_setups[MP_stage_selected].stage_id;
                 briefingpage = -1;

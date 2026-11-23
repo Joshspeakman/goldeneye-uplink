@@ -9,33 +9,42 @@
  * depends only on the match's starting state and the per-tick inputs, so
  * several PCs can run the same match and exchange nothing but inputs.
  *
- * Roles (environment variables for now; a lobby comes later):
- *   GE_NETHOST=<port>[,<clients>]  host: owns player 1, waits for <clients>
- *                                  (default 1) to join, and is the sequencer:
- *                                  it gathers every player's input for a tick
- *                                  and sends the finished tick to everyone.
- *   GE_NETJOIN=<address>:<port>    client: sends its own input, runs a tick
- *                                  only when the host's copy of it arrives.
- *   GE_NETDELAY=<ticks>            host: ticks between pressing and acting
- *                                  (default 2). Hides the network round trip.
- *   GE_NETSEED=<n>                 host: fixed match seed (tests).
- *   GE_NETFUZZ=<seed>              test input: this PC's players are driven by
- *                                  a generator keyed on (seed, player, tick)
- *                                  instead of the pad. Alone it runs a whole
- *                                  match offline (the drift test).
+ * Each PC has one player. Its controls for a tick are one record: the N64 pad
+ * state plus what the port's own input layer asks of the simulation (direct
+ * look, the aim crosshair, crouch, the control style; see input.c
+ * inputNetTake). The PC sends its record to the match server, the server
+ * joins everyone's records for a tick into a frame and sends the frame to
+ * all, and each PC runs the tick when the frame arrives. The server is
+ * tools_pc/netplay/ge7server.py: the host's launcher runs it on a LAN, or it
+ * runs on the internet with room codes. It also holds the lobby; the game only
+ * ever talks the match part.
  *
- * Every PC computes a state hash each tick; clients send theirs to the host
- * every 32 ticks and a mismatch is logged as a desync.
+ * Settings (the launcher sets them):
+ *   GE_NETJOIN=<address>:<port>   the match server
+ *   GE_NETTOKEN=<16 characters>   this PC's seat ticket from the lobby
+ *   GE_NETOPTS=<key=value,...>    the match options every PC was given:
+ *                                 seat, seed, len, weap, aim, chars=a.b.c.d,
+ *                                 hcap=a.b.c.d, aspect=16:9, fov=<percent>
+ *   GE_NETSTATUS=<file>           rewritten with key=value lines for the launcher
+ *   GE_STARTMP / GE_MPVIRT        the stage, scenario and player count (lv.c)
+ * Tests:
+ *   GE_NETFUZZ=<seed>             this PC's player is driven by a generator
+ *                                 keyed on (seed, player, tick). Without
+ *                                 GE_NETJOIN it runs a whole match offline.
+ *   GE_NETDELAY, GE_NETSEED       offline: input delay and match seed
+ *   GE_NETVIEW=<1-4>              force the own-screen view offline
  *
- * What must match between PCs: the build, the ROM, the match settings, and the
+ * Every PC computes a state hash each tick and sends it every 32 ticks; the
+ * server compares them and reports a mismatch as a desync.
+ *
+ * What must match between PCs: the build, the ROM, the match options, and the
  * picture shape and field of view (both feed aiming and projectiles; measured
- * 2026-11-22). Resolution, draw distance, fog and HUD scale are free.
+ * 2026-11-22), which is why the match carries them and video.c obeys.
+ * Resolution, draw distance, fog and HUD scale are free.
  *
- * Outside a match (boot, menus, loading) the local pad snapshot is passed
- * straight through, so the front end behaves as before. Game sources are not
- * changed apart from one PORT-block line in frametiming.c that asks
- * netplayFixedStep(). All socket work happens on the game thread, inside the
- * playback hook. Inert unless one of the variables is set. */
+ * Outside a match (boot, loading) the local pad snapshot is passed straight
+ * through. All socket work happens on the game thread, inside the playback
+ * hook. Inert unless one of the variables is set. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +55,7 @@
 #include "joy.h"
 #include "player.h"
 #include "system.h"
+#include "input.h"
 #include "netsock.h"
 #include "netplay.h"
 
@@ -57,25 +67,22 @@ extern u64 g_randomSeed;
 extern s32 joyGetContDataIndex(void);   /* joy.c; not in joy.h */
 extern s32 currentFrameCounter, previousFrameCounter, halfFrameCounter, isFrameCounterOdd;
 extern void portContLatest(OSContPad *out);   /* libultra.c: the pad poll's latest snapshot */
+extern void videoRequestQuit(const char *why);
 
 #define NET_MAGIC   0x4E374547u   /* "GE7N" */
-#define NET_PROTO   1
-#define RING        256           /* ticks kept; must exceed delay + any lead */
-#define MAXPEERS    3
+#define NET_PROTO   2
+#define RING        512           /* ticks kept; must exceed delay + any lead */
+#define REC_BYTES   33            /* one player's record on the wire */
 #define WAIT_LOST_MS 20000
 
-enum { MSG_HELLO = 1, MSG_WELCOME, MSG_INPUT, MSG_FRAME, MSG_CHECK };
-static const int kMsgSize[] = { 0, 7, 12, 10, 21, 9 };   /* including the type byte */
+enum { MSG_HELLO = 1, MSG_WELCOME, MSG_READY, MSG_GO, MSG_INPUT, MSG_FRAME, MSG_CHECK, MSG_DESYNC, MSG_DROP, MSG_REFUSE, MSG_LAST = MSG_REFUSE };
+static const int kMsgSize[] = { 0, 23, 12, 1, 1, 5 + REC_BYTES, 5 + 4 * REC_BYTES, 9, 6, 2, 2 };   /* including the type byte */
 
-enum { ROLE_OFFLINE = 0, ROLE_HOST, ROLE_CLIENT };
+enum { ROLE_OFFLINE = 0, ROLE_CLIENT };
 
-struct peer {
-    netsock_t sock;
-    int alive;
-    int slot;                 /* player slot this peer owns (host side) */
-    int helloOk;
-    unsigned char rx[512];
-    int rxLen;
+struct rec {
+    OSContPad pad;
+    InputNetExtra x;
 };
 
 static int s_mode;            /* 0 = unchecked, 1 = on, -1 = off */
@@ -84,86 +91,202 @@ static int s_fuzz;
 static u32 s_fuzzSeed;
 static int s_installed;
 static long s_tick = -1;      /* match tick; -1 = no match running */
+static int s_matchOver;       /* a network match has ended: nothing more to do */
 
 static int s_port;
 static char s_joinHost[128];
-static int s_wantClients = 1;
-static netsock_t s_listen = NETSOCK_NONE;
-static struct peer s_peers[MAXPEERS];   /* host: the clients; client: [0] is the host */
-static int s_peerCount;
+static char s_token[17];
+static netsock_t s_sock = NETSOCK_NONE;
+static int s_alive;
+static int s_helloSent;
+static unsigned char s_rx[4096];
+static int s_rxLen;
+static Uint32 s_connectStart;
 static int s_delay = 2;
 static u64 s_seed;
 static int s_haveSeedEnv;
 static int s_mySlot;
 static int s_players;
-static int s_welcome;         /* client: WELCOME received */
+static int s_welcome, s_go, s_refused;
 
-static OSContPad s_in[RING][MAXCONTROLLERS];
-static unsigned char s_have[RING][MAXCONTROLLERS];
-static long s_inTick[RING];
-static long s_frameTick[RING];          /* client: tick whose finished frame sits in s_in[] */
-static u32 s_hash[RING];
-static long s_hashTick[RING];
-static u32 s_peerHash[RING];            /* host: a client's hash that arrived before ours existed */
-static long s_peerHashTick[RING];
-static int s_peerHashSlot[RING];
+static struct rec s_frame[RING][MAXCONTROLLERS];
+static long s_frameTick[RING];          /* tick whose finished frame sits in s_frame[] */
 static long s_desyncs;
-static long s_checks;
+static long s_drops;
+static char s_statusPath[512];
+
+/* match options (GE_NETOPTS) */
+static float s_aspect;        /* 0 = none */
+static float s_fovScale;      /* 0 = none; 1.0 = 100 % */
+static int s_optLen = -1, s_optWeap = -1, s_optAim = -1, s_optSeat = -1;
+static int s_optChars[4] = { -1, -1, -1, -1 };
+static int s_optHcap[4] = { -1, -1, -1, -1 };
+
+/* ---- status file --------------------------------------------------------- */
+
+static void status(const char *state, const char *message)
+{
+    FILE *f;
+    if (!s_statusPath[0]) return;
+    f = fopen(s_statusPath, "w");
+    if (!f) return;
+    fprintf(f, "state=%s\nseat=%d\nplayers=%d\ntick=%ld\ndesyncs=%ld\ndropped=%ld\nmessage=%s\n",
+            state, s_mySlot + 1, s_players, s_tick, s_desyncs, s_drops, message ? message : "");
+    fclose(f);
+}
 
 /* ---- setup ------------------------------------------------------------- */
+
+static void parseList(const char *v, int *out)
+{
+    for (int i = 0; i < 4 && v && *v; i++) {
+        out[i] = (int)strtol(v, NULL, 10);
+        v = strchr(v, '.');
+        if (v) v++;
+    }
+}
+
+static void parseOpts(const char *o)
+{
+    char buf[256];
+    char *tok, *save = NULL;
+
+    if (!o || !o[0]) return;
+    snprintf(buf, sizeof buf, "%s", o);
+    for (tok = SDL_strtokr(buf, ",", &save); tok; tok = SDL_strtokr(NULL, ",", &save)) {
+        char *eq = strchr(tok, '=');
+        if (!eq) continue;
+        *eq++ = 0;
+        if (!strcmp(tok, "len")) s_optLen = (int)strtol(eq, NULL, 10);
+        else if (!strcmp(tok, "weap")) s_optWeap = (int)strtol(eq, NULL, 10);
+        else if (!strcmp(tok, "aim")) s_optAim = (int)strtol(eq, NULL, 10);
+        else if (!strcmp(tok, "seed")) { s_seed = SDL_strtoull(eq, NULL, 10); s_haveSeedEnv = 1; }
+        else if (!strcmp(tok, "seat")) s_optSeat = (int)strtol(eq, NULL, 10);
+        else if (!strcmp(tok, "chars")) parseList(eq, s_optChars);
+        else if (!strcmp(tok, "hcap")) parseList(eq, s_optHcap);
+        else if (!strcmp(tok, "fov")) {
+            int pct = (int)strtol(eq, NULL, 10);
+            if (pct >= 50 && pct <= 150) s_fovScale = (float)pct / 100.0f;
+        } else if (!strcmp(tok, "aspect")) {
+            char *colon = strchr(eq, ':');
+            int n = (int)strtol(eq, NULL, 10), d = colon ? (int)strtol(colon + 1, NULL, 10) : 0;
+            if (n > 0 && d > 0 && n <= 64 && d <= 64) s_aspect = (float)n / (float)d;
+        }
+    }
+}
 
 static void modeInit(void)
 {
     const char *f = getenv("GE_NETFUZZ");
-    const char *h = getenv("GE_NETHOST");
     const char *j = getenv("GE_NETJOIN");
     const char *d = getenv("GE_NETDELAY");
     const char *sd = getenv("GE_NETSEED");
+    const char *tk = getenv("GE_NETTOKEN");
+    const char *st = getenv("GE_NETSTATUS");
+    int mode = -1;
 
-    s_mode = -1;
-    if (f && f[0]) { s_fuzz = 1; s_fuzzSeed = (u32)strtol(f, NULL, 0); s_mode = 1; }
+    if (st && st[0]) snprintf(s_statusPath, sizeof s_statusPath, "%s", st);
+    if (f && f[0]) { s_fuzz = 1; s_fuzzSeed = (u32)strtol(f, NULL, 0); mode = 1; }
     if (d && d[0]) { s_delay = (int)strtol(d, NULL, 0); if (s_delay < 1) s_delay = 1; if (s_delay > 30) s_delay = 30; }
     if (sd && sd[0]) { s_seed = (u64)strtol(sd, NULL, 0); s_haveSeedEnv = 1; }
-    if (h && h[0]) {
-        const char *comma = strchr(h, ',');
-        s_port = (int)strtol(h, NULL, 0);
-        if (comma) s_wantClients = (int)strtol(comma + 1, NULL, 0);
-        if (s_wantClients < 1) s_wantClients = 1;
-        if (s_wantClients > MAXPEERS) s_wantClients = MAXPEERS;
-        s_listen = netsockListen(s_port);
-        if (s_listen == NETSOCK_NONE) {
-            sysLogPrintf(LOG_ERROR, "netplay: cannot listen on port %d; netplay off", s_port);
-        } else {
-            s_role = ROLE_HOST;
-            s_mode = 1;
-            sysLogPrintf(LOG_INFO, "netplay: hosting on port %d, waiting for %d player(s) at match start", s_port, s_wantClients);
-        }
-    } else if (j && j[0]) {
+    parseOpts(getenv("GE_NETOPTS"));
+    if (j && j[0]) {
         const char *colon = strrchr(j, ':');
-        if (colon && (size_t)(colon - j) < sizeof s_joinHost) {
+        if (colon && (size_t)(colon - j) < sizeof s_joinHost && tk && strlen(tk) == 16) {
             memcpy(s_joinHost, j, (size_t)(colon - j));
             s_joinHost[colon - j] = 0;
             s_port = (int)strtol(colon + 1, NULL, 0);
+            memcpy(s_token, tk, 16);
             s_role = ROLE_CLIENT;
-            s_mode = 1;
-            sysLogPrintf(LOG_INFO, "netplay: will join %s port %d at match start", s_joinHost, s_port);
+            mode = 1;
+            s_connectStart = SDL_GetTicks();
+            sysLogPrintf(LOG_INFO, "netplay: match server %s port %d", s_joinHost, s_port);
+            status("connecting", "");
         } else {
-            sysLogPrintf(LOG_ERROR, "netplay: GE_NETJOIN must be <address>:<port>; netplay off");
+            sysLogPrintf(LOG_ERROR, "netplay: GE_NETJOIN must be <address>:<port> with a 16-character GE_NETTOKEN; netplay off");
+            status("error", "bad settings from the launcher");
         }
     }
-    if (s_mode == 1 && s_fuzz)
-        sysLogPrintf(LOG_INFO, "netplay: this PC's players use generated test input, seed %u (GE_NETFUZZ)", (unsigned)s_fuzzSeed);
+    if (mode == 1 && s_fuzz)
+        sysLogPrintf(LOG_INFO, "netplay: this PC's player uses generated test input, seed %u (GE_NETFUZZ)", (unsigned)s_fuzzSeed);
+    /* From boot on, this PC's devices write nothing into the simulation
+     * themselves (input.c collects it for the tick record instead): a look
+     * made while the stage loads would otherwise differ between PCs. */
+    if (mode == 1) {
+        if (s_role == ROLE_CLIENT && s_optSeat >= 0 && s_optSeat < MAXCONTROLLERS) s_mySlot = s_optSeat;
+        inputNetSeat(s_mySlot);
+    }
+    s_mode = mode;
+    if (s_aspect > 0.0f)
+        sysLogPrintf(LOG_INFO, "netplay: match picture shape %.4f, field of view %d%%", (double)s_aspect, (int)(s_fovScale > 0.0f ? s_fovScale * 100.0f + 0.5f : 100));
 }
 
 int netplayActive(void)
 {
-    if (s_mode == 0) modeInit();
+    static SDL_SpinLock lock;
+    if (s_mode == 0) {            /* first asked from more than one thread at boot */
+        SDL_AtomicLock(&lock);
+        if (s_mode == 0) modeInit();
+        SDL_AtomicUnlock(&lock);
+    }
     return s_mode == 1;
 }
 
+/* video.c: the match's picture shape (width / height), 0 = this PC's own. */
+float netplayAspect(void)
+{
+    return netplayActive() ? s_aspect : 0.0f;
+}
+
+/* video.c: the match's field-of-view scale (1.0 = 100 %), 0 = this PC's own. */
+float netplayFovScale(void)
+{
+    return (netplayActive() && s_aspect > 0.0f) ? (s_fovScale > 0.0f ? s_fovScale : 1.0f) : 0.0f;
+}
+
+/* lv.c, right after the GE_STARTMP block set up the menu's default options:
+ * the match's own choices on top. */
+void netplayMatchOptions(void)
+{
+    extern s32 game_length, aim_sight_adjustment;
+    extern s32 player_char[], player_handicap[];
+    extern void setMPWeaponSet(s32 set);
+
+    if (!netplayActive()) return;
+    if (s_optLen >= 0 && s_optLen <= 7) game_length = s_optLen;
+    if (s_optWeap >= 0 && s_optWeap <= 13) setMPWeaponSet(s_optWeap);
+    if (s_optAim >= 0 && s_optAim <= 3) aim_sight_adjustment = s_optAim;
+    for (int i = 0; i < 4; i++) {
+        if (s_optChars[i] >= 0) player_char[i] = s_optChars[i];
+        if (s_optHcap[i] >= 0 && s_optHcap[i] <= 10) player_handicap[i] = s_optHcap[i];
+    }
+    sysLogPrintf(LOG_INFO, "netplay: match options len=%d weap=%d aim=%d chars=%d.%d.%d.%d hcap=%d.%d.%d.%d",
+                 s_optLen, s_optWeap, s_optAim, s_optChars[0], s_optChars[1], s_optChars[2], s_optChars[3],
+                 s_optHcap[0], s_optHcap[1], s_optHcap[2], s_optHcap[3]);
+}
+
+/* random.c randomSetSeed (boot): 1 = a network match's seed was written. */
+int netplayBootSeed(u64 *seed)
+{
+    if (!netplayActive() || (!s_haveSeedEnv && s_role != ROLE_OFFLINE)) return 0;
+    if (!s_haveSeedEnv) s_seed = s_fuzzSeed;
+    *seed = 0x2545F4914F6CDD1DULL ^ s_seed;
+    return 1;
+}
+
+/* lv.c lvlStageLoad, before anything of the stage is set up: the stage load
+ * itself draws random numbers (spawn points), so every PC starts it from the
+ * match's seed. No frame runs between the load and the match's first tick. */
+void netplayStageLoad(int stage)
+{
+    if (!netplayActive() || stage == LEVELID_TITLE) return;
+    if (!s_haveSeedEnv && s_role == ROLE_OFFLINE) s_seed = s_fuzzSeed;
+    g_randomSeed = 0x5DEECE66D1234567ULL ^ s_seed;
+}
+
 /* Own-screen view: this PC shows one player full screen instead of the split
- * screen. On for a hosted or joined match (the local player), or forced for
- * testing with GE_NETVIEW=<player 1-4>, which works without any network. */
+ * screen. On for a network match (the local player), or forced for testing
+ * with GE_NETVIEW=<player 1-4>, which works without any network. */
 static int s_viewEnv = -2;    /* -2 = unchecked, -1 = unset, else the slot */
 
 static int viewSlot(void)
@@ -191,6 +314,12 @@ int netplayHidesPlayer(int playernum)
     return v >= 0 && playernum != v;
 }
 
+/* The player this PC shows and hears, -1 = split screen as usual. */
+int netplayViewPlayer(void)
+{
+    return viewSlot();
+}
+
 /* frametiming.c: 1 = this frame advances the simulation by exactly one step. */
 int netplayFixedStep(void)
 {
@@ -212,46 +341,54 @@ static u32 mix(u32 x)
     return x;
 }
 
-/* A pad state that depends only on (seed, player, tick): look around, walk,
- * strafe, fire, aim and change weapon in three-quarter-second segments. Start
+/* A record that depends only on (seed, player, tick): look around, walk,
+ * strafe, fire, aim, crouch and change weapon in three-quarter-second
+ * segments, with the view turned both by the stick and by direct look. Start
  * is never pressed (pausing gets its own test). */
-static void fuzzPad(int player, long tick, OSContPad *pad)
+static void fuzzRec(int player, long tick, struct rec *r)
 {
     static const s8 turn[8] = { -70, -40, -15, 0, 0, 15, 40, 70 };
-    static const s8 pitch[4] = { -30, 0, 0, 30 };
+    static const float look[4] = { -1.5f, 0.0f, 0.0f, 1.5f };
     long seg = tick / 45;
-    u32 r = mix(s_fuzzSeed ^ mix((u32)player * 0x9e3779b9U + (u32)seg));
+    u32 h = mix(s_fuzzSeed ^ mix((u32)player * 0x9e3779b9U + (u32)seg));
     u16 b = 0;
 
-    pad->stick_x = turn[r & 7];
-    pad->stick_y = pitch[(r >> 3) & 3];
-    if (((r >> 5) & 7) < 5) b |= U_CBUTTONS;            /* walk forward most of the time */
-    else if (((r >> 5) & 7) == 5) b |= D_CBUTTONS;
-    if (((r >> 8) & 7) == 0) b |= L_CBUTTONS;
-    if (((r >> 8) & 7) == 1) b |= R_CBUTTONS;
-    if ((r >> 11) & 1) b |= Z_TRIG;                     /* fire half the time */
-    if (((r >> 12) & 7) == 0) b |= R_TRIG;              /* aim */
+    memset(r, 0, sizeof *r);
+    r->pad.stick_x = turn[h & 7];
+    if (((h >> 5) & 7) < 5) b |= U_CBUTTONS;            /* walk forward most of the time */
+    else if (((h >> 5) & 7) == 5) b |= D_CBUTTONS;
+    if (((h >> 8) & 7) == 0) b |= L_CBUTTONS;
+    if (((h >> 8) & 7) == 1) b |= R_CBUTTONS;
+    if ((h >> 11) & 1) b |= Z_TRIG;                     /* fire half the time */
+    if (((h >> 12) & 7) == 0) b |= R_TRIG;              /* aim */
     if (tick % 45 == 0) {                               /* one-tick presses at a segment start */
-        if (((r >> 15) & 7) == 0) b |= A_BUTTON;        /* next weapon */
-        if (((r >> 18) & 7) == 0) b |= B_BUTTON;        /* use / reload */
+        if (((h >> 15) & 7) == 0) b |= A_BUTTON;        /* next weapon */
+        if (((h >> 18) & 7) == 0) b |= B_BUTTON;        /* use / reload */
     }
-    pad->button = b;
-    pad->errno = 0;
+    r->pad.button = b;
+    r->x.flags = INPUT_NET_STYLE_SOLITARE;
+    if (((h >> 21) & 7) == 0) r->x.flags |= INPUT_NET_CROUCH;
+    if (((h >> 24) & 3) == 0) {                         /* a quarter of the segments: direct look */
+        r->x.dTheta = look[(h >> 26) & 3];
+        r->x.sway = r->x.dTheta;
+        /* pitch drifts back towards level, so the players face each other */
+        r->x.dVerta = (((h >> 28) & 3) == 0) ? 0.4f : (((h >> 28) & 3) == 1 ? -0.4f : 0.0f);
+    }
 }
 
-/* This PC's input for one of the slots it owns. `own` is the slot the local
- * player sits in; any other slot the host fills is a seat nobody joined. */
-static void localPad(int slot, int own, long tick, OSContPad *pad)
+/* This PC's record for its own seat. */
+static void localRec(int slot, long tick, struct rec *r)
 {
-    memset(pad, 0, sizeof *pad);
+    memset(r, 0, sizeof *r);
     if (s_fuzz) {
-        fuzzPad(slot, tick, pad);
-    } else if (slot == own) {
+        fuzzRec(slot, tick, r);
+    } else {
         OSContPad now[MAXCONTROLLERS];
         portContLatest(now);
-        pad->button = now[0].button;     /* the local player always uses this PC's first controller */
-        pad->stick_x = now[0].stick_x;
-        pad->stick_y = now[0].stick_y;
+        r->pad.button = now[0].button;     /* the local player always uses this PC's first controller */
+        r->pad.stick_x = now[0].stick_x;
+        r->pad.stick_y = now[0].stick_y;
+        inputNetTake(&r->x);
     }
 }
 
@@ -259,87 +396,83 @@ static void localPad(int slot, int own, long tick, OSContPad *pad)
 
 static void put32(unsigned char *p, u32 v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24); }
 static u32 get32(const unsigned char *p) { return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24); }
-static void putPad(unsigned char *p, const OSContPad *pad) { p[0] = (unsigned char)pad->button; p[1] = (unsigned char)(pad->button >> 8); p[2] = (unsigned char)pad->stick_x; p[3] = (unsigned char)pad->stick_y; }
-static void getPad(const unsigned char *p, OSContPad *pad) { pad->button = (u16)(p[0] | (p[1] << 8)); pad->stick_x = (s8)p[2]; pad->stick_y = (s8)p[3]; pad->errno = 0; }
+static void putF(unsigned char *p, float f) { u32 v; memcpy(&v, &f, 4); put32(p, v); }
+static float getF(const unsigned char *p) { u32 v = get32(p); float f; memcpy(&f, &v, 4); return f; }
 
-static void peerLost(struct peer *pr, const char *why)
+static void putRec(unsigned char *p, const struct rec *r)
 {
-    if (!pr->alive) return;
-    pr->alive = 0;
-    netsockClose(pr->sock);
-    pr->sock = NETSOCK_NONE;
-    if (s_role == ROLE_HOST)
-        sysLogPrintf(LOG_ERROR, "netplay: player %d disconnected (%s); their player now stands still", pr->slot + 1, why);
-    else
-        sysLogPrintf(LOG_ERROR, "netplay: lost the host (%s); the match continues on this PC only", why);
+    p[0] = (unsigned char)r->pad.button;
+    p[1] = (unsigned char)(r->pad.button >> 8);
+    p[2] = (unsigned char)r->pad.stick_x;
+    p[3] = (unsigned char)r->pad.stick_y;
+    p[4] = r->x.flags;
+    putF(p + 5, r->x.dTheta);
+    putF(p + 9, r->x.dVerta);
+    putF(p + 13, r->x.sway);
+    for (int i = 0; i < 4; i++) putF(p + 17 + i * 4, r->x.aim[i]);
 }
 
-static void peerSend(struct peer *pr, const unsigned char *msg, int len)
+static void getRec(const unsigned char *p, struct rec *r)
 {
-    if (pr->alive && netsockSend(pr->sock, msg, len) != 0) peerLost(pr, "send failed");
+    memset(r, 0, sizeof *r);
+    r->pad.button = (u16)(p[0] | (p[1] << 8));
+    r->pad.stick_x = (s8)p[2];
+    r->pad.stick_y = (s8)p[3];
+    r->x.flags = p[4];
+    r->x.dTheta = getF(p + 5);
+    r->x.dVerta = getF(p + 9);
+    r->x.sway = getF(p + 13);
+    for (int i = 0; i < 4; i++) r->x.aim[i] = getF(p + 17 + i * 4);
 }
 
-static void setInput(long tick, int slot, const OSContPad *pad)
+static void serverLost(const char *why)
 {
-    int i = (int)(tick % RING);
-    if (s_inTick[i] != tick) {
-        s_inTick[i] = tick;
-        memset(s_have[i], 0, sizeof s_have[i]);
-        memset(s_in[i], 0, sizeof s_in[i]);
-    }
-    s_in[i][slot] = *pad;
-    s_have[i][slot] = 1;
+    if (!s_alive) return;
+    s_alive = 0;
+    netsockClose(s_sock);
+    s_sock = NETSOCK_NONE;
+    sysLogPrintf(LOG_ERROR, "netplay: lost the match server (%s)", why);
+    status("error", why);
 }
 
-static void checkHash(long tick, u32 theirs, int slot)
+static void serverSend(const unsigned char *msg, int len)
 {
-    int i = (int)(tick % RING);
-    if (s_hashTick[i] == tick) {
-        s_checks++;
-        if (s_hash[i] != theirs) {
-            if (s_desyncs++ < 5)
-                sysLogPrintf(LOG_ERROR, "netplay: DESYNC at tick %ld: host %08x, player %d %08x", tick, (unsigned)s_hash[i], slot + 1, (unsigned)theirs);
-        }
-    } else {              /* ours is not computed yet: keep theirs until it is */
-        s_peerHash[i] = theirs;
-        s_peerHashTick[i] = tick;
-        s_peerHashSlot[i] = slot;
-    }
+    if (s_alive && netsockSend(s_sock, msg, len) != 0) serverLost("send failed");
 }
 
-static void handleMsg(struct peer *pr, const unsigned char *m)
+static void handleMsg(const unsigned char *m)
 {
     switch (m[0]) {
-    case MSG_HELLO:
-        if (get32(m + 1) == NET_MAGIC && (m[5] | (m[6] << 8)) == NET_PROTO) pr->helloOk = 1;
-        else peerLost(pr, "not this game or a different netplay version");
-        break;
     case MSG_WELCOME:
-        if (s_role == ROLE_CLIENT) {
-            s_mySlot = m[1];
-            s_players = m[2];
-            s_delay = m[3];
-            s_seed = (u64)get32(m + 4) | ((u64)get32(m + 8) << 32);
-            s_welcome = 1;
-        }
+        s_mySlot = m[1];
+        s_players = m[2];
+        s_delay = m[3];
+        if (!s_haveSeedEnv) s_seed = (u64)get32(m + 4) | ((u64)get32(m + 8) << 32);
+        s_welcome = 1;
+        sysLogPrintf(LOG_INFO, "netplay: seated as player %d of %d, input delay %d ticks", s_mySlot + 1, s_players, s_delay);
+        status("loading", "");
         break;
-    case MSG_INPUT:
-        if (s_role == ROLE_HOST && m[5] == pr->slot) {
-            OSContPad pad;
-            getPad(m + 6, &pad);
-            setInput((long)get32(m + 1), pr->slot, &pad);
-        }
+    case MSG_GO:
+        s_go = 1;
         break;
-    case MSG_FRAME:
-        if (s_role == ROLE_CLIENT) {
-            long tick = (long)get32(m + 1);
-            int i = (int)(tick % RING);
-            for (int s = 0; s < MAXCONTROLLERS; s++) getPad(m + 5 + s * 4, &s_in[i][s]);
-            s_frameTick[i] = tick;
-        }
+    case MSG_FRAME: {
+        long tick = (long)get32(m + 1);
+        int i = (int)(tick % RING);
+        for (int s = 0; s < MAXCONTROLLERS; s++) getRec(m + 5 + s * REC_BYTES, &s_frame[i][s]);
+        s_frameTick[i] = tick;
         break;
-    case MSG_CHECK:
-        if (s_role == ROLE_HOST) checkHash((long)get32(m + 1), get32(m + 5), pr->slot);
+    }
+    case MSG_DESYNC:
+        if (s_desyncs++ < 5)
+            sysLogPrintf(LOG_ERROR, "netplay: DESYNC at tick %ld: player %d's game differs from the others", (long)get32(m + 1), m[5] + 1);
+        break;
+    case MSG_DROP:
+        s_drops++;
+        sysLogPrintf(LOG_WARNING, "netplay: player %d left the match; their player now stands still", m[1] + 1);
+        break;
+    case MSG_REFUSE:
+        s_refused = 1;
+        serverLost(m[1] == 1 ? "the server runs a different netplay version" : "the server does not know this seat ticket");
         break;
     default:
         break;
@@ -348,27 +481,42 @@ static void handleMsg(struct peer *pr, const unsigned char *m)
 
 static void pump(void)
 {
-    for (int p = 0; p < s_peerCount; p++) {
-        struct peer *pr = &s_peers[p];
-        if (!pr->alive) continue;
-        for (;;) {
-            int n = netsockRecv(pr->sock, pr->rx + pr->rxLen, (int)sizeof pr->rx - pr->rxLen);
-            if (n < 0) { peerLost(pr, "connection closed"); break; }
-            if (n == 0) break;
-            pr->rxLen += n;
-            int off = 0;
-            while (pr->alive && off < pr->rxLen) {
-                int type = pr->rx[off];
-                if (type < MSG_HELLO || type > MSG_CHECK) { peerLost(pr, "bad data"); break; }
-                if (pr->rxLen - off < kMsgSize[type]) break;
-                handleMsg(pr, pr->rx + off);
-                off += kMsgSize[type];
-            }
-            if (!pr->alive) break;
-            memmove(pr->rx, pr->rx + off, (size_t)(pr->rxLen - off));
-            pr->rxLen -= off;
+    while (s_alive) {
+        int n = netsockRecv(s_sock, s_rx + s_rxLen, (int)sizeof s_rx - s_rxLen);
+        int off = 0;
+        if (n < 0) { serverLost("connection closed"); break; }
+        if (n == 0) break;
+        s_rxLen += n;
+        while (s_alive && off < s_rxLen) {
+            int type = s_rx[off];
+            if (type < MSG_HELLO || type > MSG_LAST) { serverLost("bad data"); break; }
+            if (s_rxLen - off < kMsgSize[type]) break;
+            handleMsg(s_rx + off);
+            off += kMsgSize[type];
         }
+        if (!s_alive) break;
+        memmove(s_rx, s_rx + off, (size_t)(s_rxLen - off));
+        s_rxLen -= off;
     }
+}
+
+/* Connects in the background of boot and loading: one attempt per call. */
+static void connectStep(void)
+{
+    unsigned char m[23];
+
+    if (s_role != ROLE_CLIENT || s_helloSent || s_refused) return;
+    s_sock = netsockConnect(s_joinHost, s_port);
+    if (s_sock == NETSOCK_NONE) return;
+    s_alive = 1;
+    s_helloSent = 1;
+    m[0] = MSG_HELLO;
+    put32(m + 1, NET_MAGIC);
+    m[5] = (unsigned char)NET_PROTO;
+    m[6] = 0;
+    memcpy(m + 7, s_token, 16);
+    serverSend(m, sizeof m);
+    sysLogPrintf(LOG_INFO, "netplay: connected to the match server");
 }
 
 /* ---- match start ---------------------------------------------------------- */
@@ -379,110 +527,55 @@ static int matchLive(void)
     return n >= 2 && n <= MAXCONTROLLERS && g_playerPointers[0] && g_playerPointers[0]->prop;
 }
 
-static void hostGather(void)
+/* The stage is loaded: tell the server and wait until every PC is. */
+static void clientReady(void)
 {
-    Uint32 start = SDL_GetTicks(), lastLog = start;
-    sysLogPrintf(LOG_INFO, "netplay: match loaded, waiting for %d player(s) to join", s_wantClients);
+    Uint32 start = SDL_GetTicks(), lastTry = 0;
+    unsigned char m = MSG_READY;
+    int sent = 0;
+
+    status("waiting", "waiting for the other players");
     for (;;) {
-        netsock_t c;
-        int ready = 0;
-        while (s_peerCount < s_wantClients && (c = netsockAccept(s_listen)) != NETSOCK_NONE) {
-            struct peer *pr = &s_peers[s_peerCount];
-            memset(pr, 0, sizeof *pr);
-            pr->sock = c;
-            pr->alive = 1;
-            pr->slot = s_peerCount + 1;
-            s_peerCount++;
-            sysLogPrintf(LOG_INFO, "netplay: a player connected, takes seat %d", pr->slot + 1);
-        }
+        if (!s_helloSent && SDL_GetTicks() - lastTry > 500) { lastTry = SDL_GetTicks(); connectStep(); }
         pump();
-        for (int p = 0; p < s_peerCount; p++) if (s_peers[p].alive && s_peers[p].helloOk) ready++;
-        if (ready >= s_wantClients) break;
-        if (SDL_GetTicks() - start > 180000) {
-            sysLogPrintf(LOG_ERROR, "netplay: gave up waiting after 3 minutes; starting with %d of %d", ready, s_wantClients);
-            break;
-        }
-        if (SDL_GetTicks() - lastLog > 10000) { lastLog = SDL_GetTicks(); sysLogPrintf(LOG_INFO, "netplay: still waiting for players (%d of %d)", ready, s_wantClients); }
-        SDL_Delay(5);
-    }
-    if (!s_haveSeedEnv) s_seed = ((u64)SDL_GetPerformanceCounter() * 0x9E3779B97F4A7C15ULL) ^ (u64)SDL_GetTicks();
-    for (int p = 0; p < s_peerCount; p++) {
-        unsigned char m[12];
-        m[0] = MSG_WELCOME;
-        m[1] = (unsigned char)s_peers[p].slot;
-        m[2] = (unsigned char)s_players;
-        m[3] = (unsigned char)s_delay;
-        put32(m + 4, (u32)s_seed);
-        put32(m + 8, (u32)(s_seed >> 32));
-        peerSend(&s_peers[p], m, sizeof m);
-    }
-    s_mySlot = 0;
-}
-
-static void clientJoin(void)
-{
-    Uint32 start = SDL_GetTicks();
-    struct peer *pr = &s_peers[0];
-    unsigned char m[7];
-
-    memset(pr, 0, sizeof *pr);
-    pr->sock = NETSOCK_NONE;
-    sysLogPrintf(LOG_INFO, "netplay: match loaded, joining %s port %d", s_joinHost, s_port);
-    while (pr->sock == NETSOCK_NONE) {
-        pr->sock = netsockConnect(s_joinHost, s_port);
-        if (pr->sock != NETSOCK_NONE) break;
-        if (SDL_GetTicks() - start > 180000) {
-            sysLogPrintf(LOG_ERROR, "netplay: could not reach the host in 3 minutes; playing on this PC only");
-            s_role = ROLE_OFFLINE;
-            return;
-        }
-        SDL_Delay(250);
-    }
-    pr->alive = 1;
-    s_peerCount = 1;
-    m[0] = MSG_HELLO;
-    put32(m + 1, NET_MAGIC);
-    m[5] = (unsigned char)NET_PROTO;
-    m[6] = 0;
-    peerSend(pr, m, sizeof m);
-    while (pr->alive && !s_welcome) {
-        pump();
-        if (SDL_GetTicks() - start > 240000) { peerLost(pr, "no answer from the host"); break; }
+        if (s_helloSent && !s_alive) break;
+        if (s_welcome && !sent) { serverSend(&m, 1); sent = 1; sysLogPrintf(LOG_INFO, "netplay: stage loaded, waiting for the other players"); }
+        if (s_go) break;
+        if (SDL_GetTicks() - start > 240000) { serverLost("no start signal from the match server in 4 minutes"); break; }
         SDL_Delay(2);
     }
-    if (!pr->alive) { s_role = ROLE_OFFLINE; return; }
+    if (!s_helloSent) { sysLogPrintf(LOG_ERROR, "netplay: could not reach the match server"); status("error", "could not reach the match server"); }
+    if (!s_go) { s_role = ROLE_OFFLINE; s_matchOver = 1; return; }
     if (s_players != getPlayerCount())
-        sysLogPrintf(LOG_ERROR, "netplay: the host's match has %d players, this one has %d; the PCs will not stay in step",
+        sysLogPrintf(LOG_ERROR, "netplay: the match has %d players, this game loaded %d; the PCs will not stay in step",
                      s_players, (int)getPlayerCount());
-    sysLogPrintf(LOG_INFO, "netplay: joined as player %d of %d, input delay %d ticks", s_mySlot + 1, s_players, s_delay);
 }
 
 /* Everything the simulation reads that the road to this frame could have left
  * different between PCs is set to a fixed value on the match's first tick. */
 static void matchStart(void)
 {
-    static const OSContPad none;
-
     s_players = (int)getPlayerCount();
-    s_desyncs = s_checks = 0;
-    for (int i = 0; i < RING; i++) s_inTick[i] = s_frameTick[i] = s_hashTick[i] = s_peerHashTick[i] = -1;
-    if (s_role == ROLE_HOST) hostGather();
-    else if (s_role == ROLE_CLIENT) clientJoin();
+    s_desyncs = s_drops = 0;
+    for (int i = 0; i < RING; i++) s_frameTick[i] = -1;
+    if (s_role == ROLE_CLIENT) clientReady();
     if (s_role == ROLE_OFFLINE) {
         if (!s_haveSeedEnv) s_seed = s_fuzzSeed;
         s_mySlot = 0;
+        if (s_matchOver) return;
     }
-    /* Nobody has pressed anything for the first `delay` ticks. */
-    if (s_role != ROLE_CLIENT)
-        for (long t = 0; t < s_delay; t++)
-            for (int s = 0; s < MAXCONTROLLERS; s++) setInput(t, s, &none);
-
     g_randomSeed = 0x00C0FFEE12345678ULL ^ s_seed;
     currentFrameCounter = 0;
     previousFrameCounter = -1;
     halfFrameCounter = 0;
     isFrameCounterOdd = 0;
+    inputNetSeat(s_mySlot);
+    {
+        InputNetExtra waste;      /* whatever the devices did while the stage loaded */
+        inputNetTake(&waste);
+    }
     sysLogPrintf(LOG_INFO, "netplay: match started, %d players, this PC is player %d, tick 0", s_players, s_mySlot + 1);
+    status("playing", "");
 }
 
 /* ---- one tick ---------------------------------------------------------------- */
@@ -506,92 +599,54 @@ static u32 stateHash(void)
     return h;
 }
 
-static int hostHasTick(long tick)
-{
-    int i = (int)(tick % RING);
-    if (s_inTick[i] != tick) return 0;
-    for (int p = 0; p < s_peerCount; p++)
-        if (s_peers[p].alive && !s_have[i][s_peers[p].slot]) return 0;
-    return 1;
-}
-
-/* Blocks the game thread until this tick's inputs are complete. */
+/* Blocks the game thread until this tick's frame is here. */
 static void waitForTick(long tick)
 {
     Uint32 start = SDL_GetTicks();
     int warned = 0;
     for (;;) {
         pump();
-        if (s_role == ROLE_HOST) {
-            if (hostHasTick(tick)) return;
-        } else {
-            if (s_frameTick[tick % RING] == tick) return;
-            if (!s_peers[0].alive) return;
-        }
+        if (s_frameTick[tick % RING] == tick) return;
+        if (!s_alive) return;
         if (!warned && SDL_GetTicks() - start > 3000) {
             warned = 1;
             sysLogPrintf(LOG_WARNING, "netplay: waiting on the network at tick %ld", tick);
+            status("playing", "waiting on the network");
         }
-        if (SDL_GetTicks() - start > WAIT_LOST_MS) {
-            for (int p = 0; p < s_peerCount; p++) {
-                struct peer *pr = &s_peers[p];
-                if (!pr->alive) continue;
-                if (s_role == ROLE_CLIENT || !s_have[tick % RING][pr->slot]) peerLost(pr, "no data for 20 seconds");
-            }
-            if (s_role == ROLE_CLIENT) return;
-        }
+        if (SDL_GetTicks() - start > WAIT_LOST_MS) { serverLost("no data for 20 seconds"); return; }
         SDL_Delay(1);
     }
 }
 
-static void runTick(OSContPad *pads)
+static void runTick(struct rec *recs)
 {
     long t = s_tick;
     int i = (int)(t % RING);
-    u32 h = stateHash();
 
-    s_hash[i] = h;
-    s_hashTick[i] = t;
-
-    if (s_role == ROLE_HOST) {
-        OSContPad pad;
-        unsigned char m[21];
-        if (s_peerHashTick[i] == t) checkHash(t, s_peerHash[i], s_peerHashSlot[i]);
-        for (int s = 0; s < s_players; s++) {            /* every seat no connected player owns */
-            int owned = 0;
-            for (int p = 0; p < s_peerCount; p++) if (s_peers[p].alive && s_peers[p].slot == s) owned = 1;
-            if (owned) continue;
-            localPad(s, 0, t, &pad);
-            setInput(t + s_delay, s, &pad);
-        }
-        waitForTick(t);
-        if (s_inTick[i] != t) { s_inTick[i] = t; memset(s_in[i], 0, sizeof s_in[i]); }
-        m[0] = MSG_FRAME;
-        put32(m + 1, (u32)t);
-        for (int s = 0; s < MAXCONTROLLERS; s++) putPad(m + 5 + s * 4, &s_in[i][s]);
-        for (int p = 0; p < s_peerCount; p++) peerSend(&s_peers[p], m, sizeof m);
-        memcpy(pads, s_in[i], sizeof s_in[i]);
-    } else if (s_role == ROLE_CLIENT) {
-        OSContPad pad;
-        unsigned char m[10];
-        localPad(s_mySlot, s_mySlot, t, &pad);
+    if (s_role == ROLE_CLIENT) {
+        struct rec mine;
+        unsigned char m[5 + REC_BYTES];
+        localRec(s_mySlot, t, &mine);
         m[0] = MSG_INPUT;
         put32(m + 1, (u32)(t + s_delay));
-        m[5] = (unsigned char)s_mySlot;
-        putPad(m + 6, &pad);
-        peerSend(&s_peers[0], m, sizeof m);
+        putRec(m + 5, &mine);
+        serverSend(m, sizeof m);
         if ((t & 31) == 0) {
             unsigned char c[9];
             c[0] = MSG_CHECK;
             put32(c + 1, (u32)t);
-            put32(c + 5, h);
-            peerSend(&s_peers[0], c, sizeof c);
+            put32(c + 5, stateHash());
+            serverSend(c, sizeof c);
         }
         waitForTick(t);
-        if (s_frameTick[i] == t) memcpy(pads, s_in[i], sizeof s_in[i]);
-        else memset(pads, 0, sizeof(OSContPad) * MAXCONTROLLERS);   /* host gone: everyone else stands still */
+        if (s_frameTick[i] == t) memcpy(recs, s_frame[i], sizeof s_frame[i]);
+        else memset(recs, 0, sizeof(struct rec) * MAXCONTROLLERS);   /* server gone: everyone stands still */
+        if ((t % 60) == 0) status("playing", s_alive ? "" : "connection lost");
     } else {
-        for (int s = 0; s < s_players; s++) localPad(s, 0, t, &pads[s]);
+        /* offline test match: every player from the generator, delayed like a network one */
+        memset(recs, 0, sizeof(struct rec) * MAXCONTROLLERS);
+        if (t >= s_delay)
+            for (int s = 0; s < s_players; s++) localRec(s, t - s_delay, &recs[s]);
     }
 }
 
@@ -603,19 +658,33 @@ static s32 netPlayback(struct contsample *samples, s32 last)
 
     last = (last + 1) % CONTSAMPLE_LEN;
     memset(pads, 0, sizeof pads);
-    if (!matchLive()) {
+    if (!matchLive() || s_matchOver) {
         if (s_tick >= 0) {
-            sysLogPrintf(LOG_INFO, "netplay: match ended after %ld ticks; %ld state checks, %ld mismatches", s_tick, s_checks, s_desyncs);
-            for (int p = 0; p < s_peerCount; p++) if (s_peers[p].alive) { netsockClose(s_peers[p].sock); s_peers[p].alive = 0; }
-            s_peerCount = 0;
-            s_welcome = 0;
+            sysLogPrintf(LOG_INFO, "netplay: match ended after %ld ticks; %ld mismatches reported", s_tick, s_desyncs);
+            if (s_role == ROLE_CLIENT) {
+                status("ended", "");
+                if (s_alive) { netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
+                s_matchOver = 1;
+                s_tick = -1;
+                videoRequestQuit("network match over");   /* back to the launcher's lobby */
+            }
         }
         s_tick = -1;
+        if (s_role == ROLE_CLIENT) { if (!s_helloSent) connectStep(); pump(); }
         portContLatest(pads);
     } else {
+        struct rec recs[MAXCONTROLLERS];
         if (s_tick < 0) { matchStart(); s_tick = 0; }
-        runTick(pads);
-        s_tick++;
+        if (s_matchOver) {
+            portContLatest(pads);
+        } else {
+            runTick(recs);
+            for (int s = 0; s < MAXCONTROLLERS; s++) {
+                pads[s] = recs[s].pad;
+                if (s < s_players) inputNetApply(s, &recs[s].x);
+            }
+            s_tick++;
+        }
     }
     memcpy(samples[last].pads, pads, sizeof pads);
     return last;
@@ -637,6 +706,10 @@ void netplayGameTick(void)
 /* Exit path: a short summary for the log. */
 void netplayShutdown(void)
 {
-    if (s_mode == 1 && s_tick >= 0)
-        sysLogPrintf(LOG_INFO, "netplay: stopped at tick %ld; %ld state checks, %ld mismatches", s_tick, s_checks, s_desyncs);
+    if (s_mode != 1) return;
+    if (s_tick >= 0) {
+        sysLogPrintf(LOG_INFO, "netplay: stopped at tick %ld; %ld mismatches reported", s_tick, s_desyncs);
+        status("ended", "the game was closed");
+    }
+    if (s_alive) { netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
 }

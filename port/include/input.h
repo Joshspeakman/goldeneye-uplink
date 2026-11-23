@@ -128,6 +128,24 @@ void inputRumble(int idx, f32 strength, f32 time);
 f32  inputRumbleGetScale(void);
 void inputRumbleSetScale(f32 v);
 
+/* Netplay (port/src/netplay.c): what the local devices ask of the simulation
+ * beyond the pad state. One per player and tick, the same on every PC. */
+#define INPUT_NET_STYLE_HONEY    0x01   /* force control style 1.1 */
+#define INPUT_NET_STYLE_SOLITARE 0x02   /* force control style 1.2 */
+#define INPUT_NET_STYLE_MASK     0x03
+#define INPUT_NET_CROUCH         0x04   /* the port's free crouch is held */
+#define INPUT_NET_AIM            0x08   /* aim[] = crosshair x, y, gun azimuth angle, turning */
+#define INPUT_NET_PDTURN         0x10   /* aim[0..1] = the mouse-aim turn handed to the game's integrator */
+typedef struct InputNetExtra {
+    unsigned char flags;
+    float dTheta, dVerta;   /* degrees added to the view this tick */
+    float sway;             /* degrees of yaw that count for the gun's turn lag */
+    float aim[4];
+} InputNetExtra;
+void inputNetSeat(int seat);
+void inputNetTake(InputNetExtra *out);
+void inputNetApply(int seat, const InputNetExtra *x);
+
 #ifdef __cplusplus
 }
 #endif

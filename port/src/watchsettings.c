@@ -564,6 +564,16 @@ static int wsLookAheadChecked = 0;   /* once per stage activation */
 
 void watchSettingsGameTick(void)
 {
+    /* A network match: nothing here may write game options from this PC's own
+     * settings (every PC must hold the same ones). The Look up/down option is
+     * held at its factory value, as the Modern scheme does in solo play. */
+    {
+        extern long netplayTick(void);
+        if (netplayTick() >= 0) {
+            if (get_cur_player_look_vertical_inverted() != 0) set_cur_player_look_vertical_inverted(0);
+            return;
+        }
+    }
     /* Drain F10 front-end commits on the game thread. This MUST run before
      * the early return for non-stage contexts below. Never hold the queue
      * lock through fileWriteSave/joyDisablePoll: joyPoll must stay runnable. */
