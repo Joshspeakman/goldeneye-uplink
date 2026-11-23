@@ -407,32 +407,32 @@ class LaunchView(QWidget):
                         summary=lambda: "Settings · Saves · Log")
         self.relay_row = files.rows[2]
         self.sections = [display, controls, game, files]
+        self._as_read = {id(r): r.index for sec in self.sections for r in sec.rows}   # what the ini said
 
     def write_settings(self):
+        """Write the rows the player changed into the ini; everything else in it is left as it is."""
         ini = self.ini
         ini.reload()
-        ini.set("Video", "Fullscreen", 0 if self.screen_row.value == "window" else 1)
-        ini.set("Video", "FullscreenMode", 1 if self.screen_row.value == "exclusive" else 0)
-        if self.screen_row.value == "window":
+        changed = lambda row: self._as_read.get(id(row)) != row.index   # noqa: E731
+        if changed(self.screen_row):
+            ini.set("Video", "Fullscreen", 0 if self.screen_row.value == "window" else 1)
+            ini.set("Video", "FullscreenMode", 1 if self.screen_row.value == "exclusive" else 0)
+        if changed(self.size_row) and self.screen_row.value == "window":
             ini.set("Window", "Width", self.size_row.value[0])
             ini.set("Window", "Height", self.size_row.value[1])
             ini.set("Window", "Maximized", 0)
-        ini.set("Video", "VSync", self.vsync_row.value)
-        ini.set("Video", "FpsCap", self.cap_row.value)
-        ini.set("Video", "MSAA", self.aa_row.value)
-        ini.set("Video", "FovScale", self.fov_row.value)
-        ini.set("Game", "HudScale", self.hud_row.value)
-        ini.set("Input", "PadLookInvertY", self.invpad_row.value)
-        ini.set("Input", "MouseInvertY", self.invmouse_row.value)
-        ini.set("Input", "MouseSensitivity", self.msens_row.value)
-        ini.set("Input", "PadLookSensX", self.psens_row.value)
-        ini.set("Input", "PadLookSensY", self.psens_row.value)
-        ini.set("Input", "CrouchMode", self.crouch_row.value)
-        ini.set("Input", "ControlScheme", self.scheme_row.value)
-        ini.set("Audio", "MasterVolume", self.vol_row.value)
-        ini.set("Game", "SkipIntro", self.intro_row.value)
-        ini.set("Video", "DisplayFPS", self.fps_row.value)
+        for row, section, key in ((self.vsync_row, "Video", "VSync"), (self.cap_row, "Video", "FpsCap"),
+                                  (self.aa_row, "Video", "MSAA"), (self.fov_row, "Video", "FovScale"),
+                                  (self.hud_row, "Game", "HudScale"), (self.invpad_row, "Input", "PadLookInvertY"),
+                                  (self.invmouse_row, "Input", "MouseInvertY"), (self.msens_row, "Input", "MouseSensitivity"),
+                                  (self.psens_row, "Input", "PadLookSensX"), (self.psens_row, "Input", "PadLookSensY"),
+                                  (self.crouch_row, "Input", "CrouchMode"), (self.scheme_row, "Input", "ControlScheme"),
+                                  (self.vol_row, "Audio", "MasterVolume"), (self.intro_row, "Game", "SkipIntro"),
+                                  (self.fps_row, "Video", "DisplayFPS")):
+            if changed(row):
+                ini.set(section, key, row.value)
         ini.save()
+        self._as_read = {id(r): r.index for sec in self.sections for r in sec.rows}
 
     # ------------------------------------------------------------ preferences
     def _read_prefs(self):

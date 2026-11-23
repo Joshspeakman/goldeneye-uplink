@@ -259,6 +259,7 @@ def main():
     ap.add_argument("--stage", type=int, default=1)
     ap.add_argument("--scenario", type=int, default=0)
     ap.add_argument("--weapons", type=int, default=5)
+    ap.add_argument("--length", type=int, default=2)
     ap.add_argument("--aspect", default="16:9")
     ap.add_argument("--fov", type=int, default=100)
     ap.add_argument("--delay", type=int, default=0)
@@ -298,7 +299,7 @@ def main():
         lb.send(t="join", code=code, name="tester-" + n, build=build, rom=rom)
         lb.wait("lobby")
         lobbies.append(lb)
-    host.send(t="config", config={"stage": args.stage, "scenario": args.scenario, "weapons": args.weapons,
+    host.send(t="config", config={"stage": args.stage, "scenario": args.scenario, "weapons": args.weapons, "length": args.length,
                                   "aspect": args.aspect, "fov": args.fov, "delay": args.delay})
     end = time.time() + (4.5 if not args.delay else 0.3)      # two ping rounds, so the delay is measured
     while time.time() < end:

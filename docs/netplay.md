@@ -1,0 +1,51 @@
+---
+title: Network play
+---
+
+# Network play (this fork)
+
+Two to four people play a multiplayer match, each on their own PC, each with the whole screen for their own
+view. Everyone needs the same build of this fork and the same game file (ROM).
+
+## Start
+
+Open **GoldenEye Launcher** (next to `ge007.x86_64.exe`).
+
+- **Host a Game, Online**: press Open Room. The launcher shows a room code such as `K7Q-M4X`; give it to your
+  friends. Nobody has to open a port or change a firewall.
+- **Host a Game, Local Network**: the launcher shows this PC's address. Windows may ask once whether the launcher
+  may accept connections; allow it for private networks.
+- **Join a Game**: type the host's room code, or their address for a local-network game.
+
+In the room the host picks the stage, scenario, length, weapons, aiming, the picture's shape and the field of
+view; each player picks a character and a health handicap. The host presses **Start Match**; every game starts
+by itself, and when the match is over everyone is back in the room.
+
+## What is shared and what is yours
+
+The picture's shape (for example 16:9) and the field of view are part of the match, because the game aims with
+them: a monitor of another shape gets bars. Everything else is your own: resolution, anti-aliasing, draw
+distance, HUD size, mouse and stick speed, invert look, bindings.
+
+A network match always uses the Modern control scheme, and controller rumble is off.
+
+## How it stays in step
+
+Each PC runs the whole match itself. Your game sends only your controls; the match server joins everyone's
+controls for a tick and sends them back, and each game advances when they arrive. What you press takes effect a
+few ticks later (the input delay, chosen from the measured connection when the match starts: 2 ticks on a local
+network, about 6 on a typical internet line). If one player's connection stalls, everyone waits for it; a player
+who is gone for 12 seconds is dropped and their character stands still.
+
+The games compare a checksum of the match every half second. If they ever differ the log says `DESYNC`, and the
+room says so after the match: that means the builds or game files are not the same, or there is a bug.
+
+## Running the match server yourself
+
+`tools_pc/netplay/ge7server.py` is the server (Python 3, standard library): `python ge7server.py --port 2360`.
+`fly.toml` and `Dockerfile` beside it deploy it to Fly.io. The launcher's Files panel has the server address.
+
+## For developers
+
+`tools_pc/netplay/nettest.py` runs the lobby, the server and 2-4 copies of the game on one PC and compares
+their state traces. Design notes and measurements: findings `FORK-N1`.
