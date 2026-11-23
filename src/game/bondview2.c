@@ -4463,7 +4463,16 @@ void bondviewMoveAnimationTick(f32 speed, f32 speedforwards, f32 speedsideways)
             // this should be:
             // ptr_animation_table->data[g_bondviewBondDeathAnimations[((u32) randomGetNext() % (u32) g_bondviewBondDeathAnimationsCount)]]
 #ifdef PORT
-            bheadStartDeathAnimation((struct ModelAnimation *) ((s32)g_bondviewBondDeathAnimations[((u32) randomGetNext() % (u32) g_bondviewBondDeathAnimationsCount)] + (uintptr_t)&ptr_animation_table->data[0]), randomGetNext() & 1, 0.0f, 1.0f);
+            /* FORK-N1: the two randomGetNext() calls were both function arguments, whose order C leaves
+             * unspecified: x86-64 GCC draws the flip first (right to left), arm64 GCC the animation first,
+             * so a Mac and a PC picked different death animations from the same seed and a network
+             * match desynced at the first death. Drawn in the x86-64 order, explicitly, so every
+             * platform matches the installed Windows builds. */
+            {
+                const u32 flip = randomGetNext() & 1;
+                const u32 pick = (u32) randomGetNext() % (u32) g_bondviewBondDeathAnimationsCount;
+                bheadStartDeathAnimation((struct ModelAnimation *) ((s32)g_bondviewBondDeathAnimations[pick] + (uintptr_t)&ptr_animation_table->data[0]), flip, 0.0f, 1.0f);
+            }
 #else
             bheadStartDeathAnimation((struct ModelAnimation *) ((s32)g_bondviewBondDeathAnimations[((u32) randomGetNext() % (u32) g_bondviewBondDeathAnimationsCount)] + (s32)&ptr_animation_table->data[0]), randomGetNext() & 1, 0.0f, 1.0f);
 #endif
