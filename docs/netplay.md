@@ -37,7 +37,7 @@ Mission**.
   the time. When both have pressed fire, the game goes on by itself: the next mission after a completed one,
   the same mission again after a failure or when both players went down. The games stay open and connected
   in between; while your partner's game is still loading, yours waits.
-- Pressing Start (the pause button) on the report, and Start again to confirm, takes both players back to the room, and so does Abort in the watch. The room's
+- Pressing Start (the pause button) on the report, and Start again a moment later to confirm, takes both players back to the room, and so does Abort in the watch. The room's
   Mission row then stands on the mission you would have gone on with. After the last mission (Egyptian) the
   session ends in the room.
 - The order is the game's: Dam to Cradle, then Aztec and Egyptian. Nothing is written to a save file: any

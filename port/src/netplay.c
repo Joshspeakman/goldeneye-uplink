@@ -112,7 +112,7 @@ static struct {
     long since;                       /* the tick it ended on */
     int seconds;                      /* mission time */
     int ready[MAXCONTROLLERS];
-    int leave[MAXCONTROLLERS];        /* this player pressed Start: asked whether to leave */
+    int leave[MAXCONTROLLERS];        /* this player pressed Start (report tick + 1): asked whether to leave */
     u16 prev[MAXCONTROLLERS];
     int nobj;
     int objStatus[10];
@@ -131,6 +131,7 @@ static int s_optAuto;                 /* tests: the report continues by itself *
 static int s_optFixSeed;              /* tests: every load of a stage gets the same seed */
 #define END_HOLDOFF 90                /* ticks before the report takes a press (players are still firing) */
 #define END_SETTLE_MAX 180            /* ticks the freeze waits at most for weapon switches to finish */
+#define END_LEAVE_GAP 120             /* ticks between "Start" and the "Start again" that leaves (two seconds: not a mashed button) */
 #define LOAD_GRACE_MS 60000
 struct rec;
 static void reportTick(const struct rec *recs);
@@ -1153,7 +1154,11 @@ static void reportTick(const struct rec *recs)
              * here can ask for a held button. Start asks to leave, Start again
              * confirms, fire takes it back. */
             if (pressed & START_BUTTON) {
-                if (s_end.leave[s]) leave = 1; else s_end.leave[s] = 1;
+                /* The second Start only counts once the question has been on screen
+                 * for a moment: a downed player has "PRESS START" in front of them
+                 * and presses it more than once. */
+                if (!s_end.leave[s]) s_end.leave[s] = (int)(s_tick - s_end.since) + 1;
+                else if ((s_tick - s_end.since) + 1 - s_end.leave[s] >= END_LEAVE_GAP) leave = 1;
             } else if (pressed & (A_BUTTON | Z_TRIG)) {
                 if (s_end.leave[s]) s_end.leave[s] = 0; else s_end.ready[s] = 1;
             }

@@ -828,24 +828,23 @@ void musicSeqPlayerInit(void)
 }
 
 #ifdef PORT
-/* FORK-N4: the wait for a sequence player to stop, made safe. The game's own
- * wait is `while (alCSPGetState(seqp));`, and it can last as long as it likes:
+/* FORK-N4: the wait for a sequence player to stop, guarded. The game's own
+ * wait is `while (alCSPGetState(seqp));`. A co-op session, which loads one
+ * mission straight after another, hung in it at stage loads. The measured
+ * cause was elsewhere (the sound-effect player's handler spinning, snd.c, so
+ * that no music player ran at all); these guards were written before that was
+ * known, cost nothing, and close two ways the wait can drag on by itself:
  *
  * - musicTrackNStop only sends a stop when the player's state already reads
- *   "playing". A play sent just before (a fade-in on the stage's last frames)
- *   has not changed the state yet, so no stop is sent; the play then lands
- *   and nothing is left to stop the player.
+ *   "playing". A play sent just before has not changed the state yet, so no
+ *   stop is sent; a player found playing is stopped from here.
  * - A stop goes "stopping" at once, but the event that ends it
  *   (AL_SEQP_STOP_EVT) is queued behind everything already in the player's
- *   queue (AL_EVTQ_END), and that can be many seconds away. The voices have
- *   long been released by then (KILL_TIME, 50 ms).
+ *   queue (AL_EVTQ_END). The voices are released within KILL_TIME (50 ms), so
+ *   after 150 ms the ending event is posted from here.
  *
- * On the cartridge the title screen sits between two stages and the wait is
- * rarely noticed; a co-op session loads one mission straight after another
- * and stopped for 20 s and more at Jungle -> Control and at the Aztec load, on
- * both machines. So: a player found playing is stopped from here, a player
- * still "stopping" after 150 ms gets its ending event now instead of at the
- * end of the queue, and the wait sleeps instead of spinning. */
+ * And the wait sleeps instead of spinning. A stop that took 150 ms or more is
+ * logged; no test run on the final build logged one. */
 static void musicWaitStopped(ALCSPlayer *seqp)
 {
     extern void sysSleep(u32 micros);

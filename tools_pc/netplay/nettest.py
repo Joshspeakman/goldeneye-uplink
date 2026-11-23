@@ -158,7 +158,7 @@ def make_sandbox(work: Path, name: str, exe: Path, data: Path, ini_edits: list[s
     lines = clean.read_text(encoding="utf-8", errors="replace").splitlines()
     for edit in ini_edits:
         key, _, value = edit.partition("=")
-        section, _, option = key.partition(".")
+        section, _, option = key.rpartition(".")          # the section may have a dot of its own (Input.Bind)
         out, in_section, done = [], False, False
         for line in lines:
             s = line.strip()
