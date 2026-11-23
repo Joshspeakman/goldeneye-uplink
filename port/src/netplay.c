@@ -70,13 +70,13 @@ extern void portContLatest(OSContPad *out);   /* libultra.c: the pad poll's late
 extern void videoRequestQuit(const char *why);
 
 #define NET_MAGIC   0x4E374547u   /* "GE7N" */
-#define NET_PROTO   2
+#define NET_PROTO   3
 #define RING        512           /* ticks kept; must exceed delay + any lead */
 #define REC_BYTES   33            /* one player's record on the wire */
 #define WAIT_LOST_MS 20000
 
-enum { MSG_HELLO = 1, MSG_WELCOME, MSG_READY, MSG_GO, MSG_INPUT, MSG_FRAME, MSG_CHECK, MSG_DESYNC, MSG_DROP, MSG_REFUSE, MSG_LAST = MSG_REFUSE };
-static const int kMsgSize[] = { 0, 23, 12, 1, 1, 5 + REC_BYTES, 5 + 4 * REC_BYTES, 9, 6, 2, 2 };   /* including the type byte */
+enum { MSG_HELLO = 1, MSG_WELCOME, MSG_READY, MSG_GO, MSG_INPUT, MSG_FRAME, MSG_CHECK, MSG_DESYNC, MSG_DROP, MSG_REFUSE, MSG_PING, MSG_PONG, MSG_LAST = MSG_PONG };
+static const int kMsgSize[] = { 0, 23, 12, 1, 2, 5 + REC_BYTES, 5 + 4 * REC_BYTES, 9, 6, 2, 2, 5, 5 };   /* including the type byte */
 
 enum { ROLE_OFFLINE = 0, ROLE_CLIENT };
 
@@ -113,6 +113,8 @@ static struct rec s_frame[RING][MAXCONTROLLERS];
 static long s_frameTick[RING];          /* tick whose finished frame sits in s_frame[] */
 static long s_desyncs;
 static long s_drops;
+static long s_lateTicks;      /* ticks that had to wait more than a few ms for their frame */
+static Uint32 s_matchStartMs;
 static char s_statusPath[512];
 
 /* match options (GE_NETOPTS) */
@@ -130,8 +132,8 @@ static void status(const char *state, const char *message)
     if (!s_statusPath[0]) return;
     f = fopen(s_statusPath, "w");
     if (!f) return;
-    fprintf(f, "state=%s\nseat=%d\nplayers=%d\ntick=%ld\ndesyncs=%ld\ndropped=%ld\nmessage=%s\n",
-            state, s_mySlot + 1, s_players, s_tick, s_desyncs, s_drops, message ? message : "");
+    fprintf(f, "state=%s\nseat=%d\nplayers=%d\ntick=%ld\ndelay=%d\nlate=%ld\ndesyncs=%ld\ndropped=%ld\nmessage=%s\n",
+            state, s_mySlot + 1, s_players, s_tick, s_delay, s_lateTicks, s_desyncs, s_drops, message ? message : "");
     fclose(f);
 }
 
@@ -449,12 +451,22 @@ static void handleMsg(const unsigned char *m)
         s_delay = m[3];
         if (!s_haveSeedEnv) s_seed = (u64)get32(m + 4) | ((u64)get32(m + 8) << 32);
         s_welcome = 1;
-        sysLogPrintf(LOG_INFO, "netplay: seated as player %d of %d, input delay %d ticks", s_mySlot + 1, s_players, s_delay);
+        sysLogPrintf(LOG_INFO, "netplay: seated as player %d of %d", s_mySlot + 1, s_players);
         status("loading", "");
         break;
     case MSG_GO:
+        /* The input delay comes with the start signal: the server measured
+         * every game's round trip while they waited (MSG_PING below). */
+        if (m[1] >= 1 && m[1] <= 30) s_delay = m[1];
         s_go = 1;
         break;
+    case MSG_PING: {
+        unsigned char pong[5];
+        pong[0] = MSG_PONG;
+        memcpy(pong + 1, m + 1, 4);
+        serverSend(pong, sizeof pong);
+        break;
+    }
     case MSG_FRAME: {
         long tick = (long)get32(m + 1);
         int i = (int)(tick % RING);
@@ -556,7 +568,7 @@ static void clientReady(void)
 static void matchStart(void)
 {
     s_players = (int)getPlayerCount();
-    s_desyncs = s_drops = 0;
+    s_desyncs = s_drops = s_lateTicks = 0;
     for (int i = 0; i < RING; i++) s_frameTick[i] = -1;
     if (s_role == ROLE_CLIENT) clientReady();
     if (s_role == ROLE_OFFLINE) {
@@ -574,7 +586,8 @@ static void matchStart(void)
         InputNetExtra waste;      /* whatever the devices did while the stage loaded */
         inputNetTake(&waste);
     }
-    sysLogPrintf(LOG_INFO, "netplay: match started, %d players, this PC is player %d, tick 0", s_players, s_mySlot + 1);
+    s_matchStartMs = SDL_GetTicks();
+    sysLogPrintf(LOG_INFO, "netplay: match started, %d players, this PC is player %d, input delay %d ticks, tick 0", s_players, s_mySlot + 1, s_delay);
     status("playing", "");
 }
 
@@ -606,7 +619,10 @@ static void waitForTick(long tick)
     int warned = 0;
     for (;;) {
         pump();
-        if (s_frameTick[tick % RING] == tick) return;
+        if (s_frameTick[tick % RING] == tick) {
+            if (SDL_GetTicks() - start > 6) s_lateTicks++;
+            return;
+        }
         if (!s_alive) return;
         if (!warned && SDL_GetTicks() - start > 3000) {
             warned = 1;
@@ -660,7 +676,8 @@ static s32 netPlayback(struct contsample *samples, s32 last)
     memset(pads, 0, sizeof pads);
     if (!matchLive() || s_matchOver) {
         if (s_tick >= 0) {
-            sysLogPrintf(LOG_INFO, "netplay: match ended after %ld ticks; %ld mismatches reported", s_tick, s_desyncs);
+            sysLogPrintf(LOG_INFO, "netplay: match ended after %ld ticks (%.1f per second); %ld mismatches reported, %ld ticks waited on the network",
+                         s_tick, s_tick * 1000.0 / (double)(SDL_GetTicks() - s_matchStartMs + 1), s_desyncs, s_lateTicks);
             if (s_role == ROLE_CLIENT) {
                 status("ended", "");
                 if (s_alive) { netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
@@ -708,7 +725,8 @@ void netplayShutdown(void)
 {
     if (s_mode != 1) return;
     if (s_tick >= 0) {
-        sysLogPrintf(LOG_INFO, "netplay: stopped at tick %ld; %ld mismatches reported", s_tick, s_desyncs);
+        sysLogPrintf(LOG_INFO, "netplay: stopped at tick %ld (%.1f per second); %ld mismatches reported, %ld ticks waited on the network",
+                     s_tick, s_tick * 1000.0 / (double)(SDL_GetTicks() - s_matchStartMs + 1), s_desyncs, s_lateTicks);
         status("ended", "the game was closed");
     }
     if (s_alive) { netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }

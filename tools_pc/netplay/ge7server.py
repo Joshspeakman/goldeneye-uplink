@@ -26,7 +26,7 @@ import secrets
 import struct
 import time
 
-PROTO = 2
+PROTO = 3
 MAGIC = b"GE7N"
 LOBBY_HELLO = b"GE7L\n"
 REC = 33
@@ -36,8 +36,8 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"    # no I, O, 0, 1
 CODE_LEN = 6
 TICK_MS = 1000.0 / 60.0
 
-HELLO, WELCOME, READY, GO, INPUT, FRAME, CHECK, DESYNC, DROP, REFUSE = range(1, 11)
-SIZE = {HELLO: 23, READY: 1, INPUT: 5 + REC, CHECK: 9}    # what a game may send, with the type byte
+HELLO, WELCOME, READY, GO, INPUT, FRAME, CHECK, DESYNC, DROP, REFUSE, PING, PONG = range(1, 13)
+SIZE = {HELLO: 23, READY: 1, INPUT: 5 + REC, CHECK: 9, PONG: 5}    # what a game may send, with the type byte
 
 DEFAULT_CONFIG = {
     "stage": 1,          # multi_stage_setups index: 1 Temple .. 11 Egyptian
@@ -95,6 +95,10 @@ class Match:
         self.seed = seed
         self.conn = [None] * n        # game writers by seat
         self.ready = [False] * n
+        self.ready_at = [None] * n    # when each game said its stage is loaded
+        self.rtt = [[] for _ in range(n)]   # each game's round trips measured since then, ms
+        self.pings = {}               # id -> (seat, sent)
+        self.fixed_delay = False
         self.alive = [True] * n       # False once a seat's game is gone for good
         self.go = False
         self.tick = 0                 # the next frame to send
@@ -117,13 +121,45 @@ class Match:
         for s in range(self.n):
             self.send(s, data)
 
+    def ping_tick(self):
+        """Before the start: time each waiting game's round trip (called every 0.1 s)."""
+        if self.go or self.over:
+            return
+        now = time.monotonic()
+        self.pings = {k: v for k, v in self.pings.items() if now - v[1] < 5}
+        for s in range(self.n):
+            if self.alive[s] and self.ready[s] and self.conn[s] is not None:
+                pid = secrets.randbits(32)
+                self.pings[pid] = (s, now)
+                self.send(s, struct.pack("<BI", PING, pid))
+        self.try_go()
+
+    def on_pong(self, seat, pid):
+        sent = self.pings.pop(pid, None)
+        if sent is not None and sent[0] == seat:
+            self.rtt[seat].append((time.monotonic() - sent[1]) * 1000.0)
+            self.try_go()
+
     def try_go(self):
         if self.go or self.over:
             return
         if all(self.ready[s] or not self.alive[s] for s in range(self.n)) and any(self.ready):
+            now = time.monotonic()
+            live = [s for s in range(self.n) if self.alive[s] and self.ready[s]]
+            measured = all(len(self.rtt[s]) >= 4 for s in live)
+            waited = max(now - self.ready_at[s] for s in live)
+            if not measured and waited < 2.0 and not self.fixed_delay:
+                return                               # a few more round trips first (ping_tick comes back)
+            if not self.fixed_delay:
+                # Every game needs the frame for tick T+delay by the time it gets there: the slowest
+                # input on its way up plus the way down, at most the worst round trip, and a tick for
+                # the games running out of phase. The best sample is the line; the rest is jitter, and
+                # a line that is not a local network gets one more tick for it.
+                worst = max((min(self.rtt[s]) for s in live if self.rtt[s]), default=0.0)
+                self.delay = max(2, min(20, math.ceil((worst * 1.1 + 3.0) / TICK_MS) + 1 + (1 if worst > 8.0 else 0)))
             self.go = True
             self.advanced = time.monotonic()
-            self.broadcast(bytes([GO]))
+            self.broadcast(bytes([GO, self.delay]))
             log(f"room {self.room.code}: match running, {sum(self.alive)} of {self.n} players, delay {self.delay}")
             self.room.lobby_update()
 
@@ -237,11 +273,9 @@ class Room:
     def start(self):
         n = len(self.members)
         delay = self.config["delay"]
-        if delay <= 0:
-            worst = max((m.rtt or 0.0) for m in self.members)
-            delay = max(2, min(15, math.ceil(worst / TICK_MS) + 1))
         seed = secrets.randbits(64)
-        match = Match(self, n, delay, seed)
+        match = Match(self, n, delay if delay > 0 else 2, seed)
+        match.fixed_delay = delay > 0                # otherwise measured from the games themselves before the start
         self.match = match
         self.last_result = None
         used, chars = set(), []
@@ -353,6 +387,8 @@ class Server:
                             break
                     member = new
                     room.members.append(member)
+                    member.ping_sent[0] = time.monotonic()
+                    member.send({"t": "ping", "id": 0})
                     room.lobby_update()
                 elif member is None or member not in room.members:
                     break
@@ -419,7 +455,10 @@ class Server:
                 body = await reader.readexactly(SIZE[kind] - 1) if SIZE[kind] > 1 else b""
                 if kind == READY:
                     match.ready[seat] = True
+                    match.ready_at[seat] = time.monotonic()
                     match.try_go()
+                elif kind == PONG:
+                    match.on_pong(seat, struct.unpack_from("<I", body)[0])
                 elif kind == INPUT:
                     tick = struct.unpack_from("<I", body)[0]
                     if match.tick <= tick < match.tick + 1200:
@@ -491,9 +530,16 @@ class Server:
                         if match.alive[s] and s not in got:
                             match.drop(s, "no input for 12 seconds")
 
+    async def pinger(self):
+        while True:
+            await asyncio.sleep(0.1)
+            for match in {m for m, _ in self.tokens.values()}:
+                match.ping_tick()
+
     async def start(self, host, port):
         self._server = await asyncio.start_server(self.handle, host, port)
         self._tasks.append(asyncio.ensure_future(self.housekeeping()))
+        self._tasks.append(asyncio.ensure_future(self.pinger()))
         return self._server.sockets[0].getsockname()[1]
 
     async def stop(self):

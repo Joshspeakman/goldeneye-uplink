@@ -78,6 +78,10 @@ class Lobby:
                 msg = json.loads(line)
                 if msg["t"] == "ping":
                     self.send(t="pong", id=msg["id"])
+                elif msg["t"] == "lobby":
+                    self.last = msg
+                    if kind == "lobby":
+                        return msg
                 elif msg["t"] == "error":
                     raise RuntimeError(msg["msg"])
                 elif msg["t"] == kind:
@@ -264,6 +268,7 @@ def main():
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--lag", action="append", default=[])
     ap.add_argument("--show", action="store_true", help="leave the game windows visible")
+    ap.add_argument("--server", default="", help="use a running match server (address:port) instead of starting one here")
     args = ap.parse_args()
 
     exe, data, work = Path(args.exe), Path(args.data), Path(args.work)
@@ -276,15 +281,20 @@ def main():
         print("a copy of the game is already running")
         return 2
 
-    port, stop = ge7server.run_in_thread(0, "127.0.0.1")
+    if args.server:
+        server_host, _, server_port = args.server.rpartition(":")
+        port, stop = int(server_port), (lambda: None)
+    else:
+        server_host = "127.0.0.1"
+        port, stop = ge7server.run_in_thread(0, "127.0.0.1")
     build, rom = sha16(exe), sha16(next(data.glob("*.z64")))
     lobbies = []
-    host = Lobby(port)
+    host = Lobby(port, server_host)
     host.send(t="host", name="tester-a", build=build, rom=rom)
     code = host.wait("lobby")["code"]
     lobbies.append(host)
     for n in names[1:]:
-        lb = Lobby(port)
+        lb = Lobby(port, server_host)
         lb.send(t="join", code=code, name="tester-" + n, build=build, rom=rom)
         lb.wait("lobby")
         lobbies.append(lb)
@@ -312,7 +322,7 @@ def main():
                 del env[k]
         game_port = lag_proxy(port, lag[n]) if n in lag else port
         env.update({
-            "GE_NETJOIN": f"127.0.0.1:{game_port}",
+            "GE_NETJOIN": f"{server_host if n not in lag else '127.0.0.1'}:{game_port}",
             "GE_NETTOKEN": st["token"],
             "GE_NETSTATUS": str(status),
             "GE_NETOPTS": "seat={seat},seed={seed},len={length},weap={weapons},aim={aim},aspect={aspect},fov={fov}".format(seat=st["seat"], seed=st["seed"], **cfg)
