@@ -37,9 +37,9 @@ Mission**.
   There is no end-of-mission report, and nothing is written to a save file: any mission can be picked at any
   time, and finishing one unlocks nothing.
 - The fly-by before a mission is skipped.
-- Your own draw distance still applies, but guards act on the game's original distance for everyone: a guard
-  you can see only because your draw distance is long may stand animating on the spot until you are closer.
-  A fog distance below 100 counts as 100 in a mission.
+- A mission is drawn at the game's original draw distance and fog on every machine; your own Draw Distance
+  and Fog Distance settings wait until you are back in solo play or a deathmatch. (Guards move while they
+  are on screen, so two machines drawing different distances would stop playing the same mission.)
 
 ## What is shared and what is yours
 
