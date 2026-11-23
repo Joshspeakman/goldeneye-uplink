@@ -1243,13 +1243,15 @@ class LaunchView(QWidget):
                 self.text(p, who + ping, body(12.5), DIM, QRectF(r.left() + 10, r.top() + 56, r.width() - 20, 18),
                           Qt.AlignmentFlag.AlignLeft, shadow=False)
             else:
-                self.text(p, "Open", body(17), with_alpha(DIM, 0.6), QRectF(r.left() + 10, r.top() + 30, r.width() - 20, 24),
+                unused = bool(lob["config"].get("coop")) and i >= 2      # a mission takes two players
+                self.text(p, "Not used" if unused else "Open", body(17), with_alpha(DIM, 0.35 if unused else 0.6), QRectF(r.left() + 10, r.top() + 30, r.width() - 20, 24),
                           Qt.AlignmentFlag.AlignLeft, shadow=False)
 
         rows = self.lobby_rows()
         top = self.row_rect(0).top() - 10
         self.draw_panel(p, QRectF(54, top, b.width() - 108, (36 if len(rows) <= 9 else 33) * len(rows) + 17))
-        self.text(p, "MATCH" if host else "MATCH · THE HOST CHOOSES", din(14), DIM, QRectF(70, top - 24, 400, 18),
+        what = "MISSION" if lob["config"].get("coop") else "MATCH"
+        self.text(p, what if host else what + " · THE HOST CHOOSES", din(14), DIM, QRectF(70, top - 24, 400, 18),
                   Qt.AlignmentFlag.AlignLeft, kern=3, shadow=False)
         self.draw_rows(p, compact=True)
 
