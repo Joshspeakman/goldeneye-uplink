@@ -3879,6 +3879,26 @@ void set_open_close_solo_watch_menu_to1(void)
  * US address 7F07F874.
  * EU address 7F07F918.
 */
+#ifdef PORT
+/* Co-op: the solo watch stops the whole game and has one set of pages, so one
+ * player holds it at a time. */
+s32 g_CoopWatchOwner = 0;
+
+static s32 coopPartnerInWatch(void)
+{
+    s32 i;
+
+    for (i = 0; i < getPlayerCount(); i++)
+    {
+        if (i != get_cur_playernum() && g_playerPointers[i]->watch_animation_state != WATCH_ANIMATION_0x0)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+#endif
+
 void trigger_solo_watch_menu(s32 arg0)
 {
     struct WatchVertex *ptr_a;
@@ -3913,6 +3933,30 @@ void trigger_solo_watch_menu(s32 arg0)
 
             g_CurrentPlayer->watch_pause_time = 0;
             g_CurrentPlayer->timer_1C4 = 0;
+
+#ifdef PORT
+            if (g_CoopMode)
+            {
+                /* The partner's world stops too: say why. */
+                s32 owner = get_cur_playernum();
+                s32 p;
+
+                g_CoopWatchOwner = owner;
+                for (p = 0; p < getPlayerCount(); p++)
+                {
+                    if (p != owner)
+                    {
+                        set_cur_player(p);
+#ifdef VERSION_US
+                        hudmsgBottomShow("Your partner paused the game.\n");
+#else
+                        jp_hudmsgBottomShow("Your partner paused the game.\n");
+#endif
+                    }
+                }
+                set_cur_player(owner);
+            }
+#endif
 
             bondviewInitPauseTransition();
             bondviewTriggerWatchZoomDefault();
@@ -5020,7 +5064,8 @@ void bondviewProcessInput(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
                 && g_CurrentPlayer->open_close_solo_watch_menu)
         )
 #ifdef PORT
-        && isSoloRules())   /* co-op: Start opens Bond's watch, not the MP menu */
+        && isSoloRules()   /* co-op: Start opens Bond's watch, not the MP menu */
+        && !(g_CoopMode && coopPartnerInWatch()))   /* ... one player at a time */
 #else
         && (getPlayerCount() == 1))
 #endif

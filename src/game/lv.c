@@ -240,6 +240,15 @@ Gfx * lvlPortalDebug7F0BDF10(Gfx * arg0);
 
 s32 sub_GAME_7F0BD8F0(void)
 {
+#ifdef PORT
+    /* Co-op: the open watch switches the world's drawing off (it covers the
+     * screen). That switch is one global; only the player inside the watch
+     * should lose the world, the partner still sees it, standing still. */
+    if (g_CoopMode && D_800483C0 == 0)
+    {
+        return g_CurrentPlayer->outside_watch_menu != FALSE;
+    }
+#endif
     return D_800483C0;
 }
 

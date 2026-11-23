@@ -19,6 +19,12 @@
 #include "assets/obseg/text/LoptionE.h"
 #if defined(PORT)
 #include "portaddr.h"
+/* Co-op: the watch belongs to whoever opened it, so every "player 1's
+ * controller" read in this file becomes the watch owner's. Solo and
+ * multiplayer are unchanged: the value is still 0 there. */
+#include "player.h"
+extern s32 g_CoopWatchOwner;   /* bondview2.c trigger_solo_watch_menu */
+#define PLAYER_1 (g_CoopMode ? g_CoopWatchOwner : 0)
 #else
 /* N64 build: the port address window is the identity (see port_addr.h). */
 #define PORT_N64PTR(T, x) ((T *)(x))
