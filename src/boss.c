@@ -488,6 +488,18 @@ void bossMainloop(void)
 
             tokenSetString(memallocstringtable[stringIndex].string);
         }
+#ifdef PORT
+        {
+            /* FORK-N4: a later mission of a network co-op session gets its own
+             * memory row. The block above is off on PC (g_DebugAndUpdateStageFlag),
+             * and the row the boot path injects for `-level_XX` (D121) is the
+             * first mission's: without this every later mission ran with that
+             * one's pool sizes. */
+            extern const char *netplayCoopStageTokens(s32 stage);
+            const char *row = netplayCoopStageTokens(g_StageNum);
+            if (row != NULL) { tokenSetString(row); }
+        }
+#endif
 
         mempResetBank(MEMPOOL_STAGE);
         obBlankResourcesLoadedInBank(MEMPOOL_STAGE);

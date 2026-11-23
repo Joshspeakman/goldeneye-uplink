@@ -971,6 +971,28 @@ static int missionIndex(int stage)
     return -1;
 }
 
+/* boss.c, at the top of a stage load: the token string for a later mission of
+ * the session (NULL = leave the tokens alone). The same string the boot path
+ * builds for `-level_XX`: the level, the difficulty, and the level's own
+ * memory row from the game's table. */
+const char *netplayCoopStageTokens(s32 stage)
+{
+    struct memrow { s32 id; void *string; };                 /* boss.h struct memallocstring */
+    extern struct memrow memallocstringtable[];
+    extern DIFFICULTY lvlGetSelectedDifficulty(void);
+    static char buf[160];
+
+    if (!netplayCoop() || !s_chain || missionIndex(stage) < 0) return NULL;
+    for (int k = 0; memallocstringtable[k].id != 0; k++) {
+        if (memallocstringtable[k].id != stage) continue;
+        snprintf(buf, sizeof buf, "-level_%02d -hard%d %s", (int)stage, (int)lvlGetSelectedDifficulty(),
+                 (const char *)memallocstringtable[k].string);
+        sysLogPrintf(LOG_INFO, "netplay: mission %d loads with its own memory row: %s", (int)stage, buf);
+        return buf;
+    }
+    return NULL;
+}
+
 int netplayCoopReportActive(void)
 {
     return s_end.active;
