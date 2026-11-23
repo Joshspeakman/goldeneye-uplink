@@ -104,10 +104,6 @@ void portD468ShrinkBox(float *minmax)
 int portD466Active(void)
 {
     static int force = -1, off = -1;
-    extern int netplayCoop(void);
-    /* A network mission: every machine takes its gameplay verdicts from the
-     * authored pass, whatever its own draw distance (FORK-N2). */
-    if (netplayCoop()) { return 1; }
     if (d466Env("GE_D466_OFF", &off)) { return 0; }
     if (portDrawDistanceMultiplier() > 1.0f || s_clampOn) { return 1; }
     return d466Env("GE_D466_FORCE", &force);

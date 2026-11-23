@@ -456,6 +456,13 @@ f32 portFovHorizDegrees(s32 pct)
 f32 portDrawDistanceMultiplier(void)
 {
     f32 mult;
+    extern int netplayCoop(void);
+    /* A network mission draws the level's own distance on every machine
+     * (FORK-N2). What is drawn is not only a picture there: a guard moves
+     * while it is on screen, and the things a frame draws take numbers from
+     * the game's one random generator, so two machines drawing different
+     * distances stop computing the same mission. */
+    if (netplayCoop()) { return 1.0f; }
     if (cfgDrawDistance != 100) {
         mult = (f32)cfgDrawDistance / 100.0f;
     } else if (cfgDrawDistanceAutoFov && portFovScale != 1.0f) {
@@ -475,9 +482,9 @@ f32 portDrawDistanceMultiplier(void)
 f32 portFogDistanceMultiplier(void)
 {
     extern int netplayCoop(void);
-    /* A network mission: fog closer than the level's own would hide a guard
-     * on this machine that the other machine counts as seen (FORK-N2). */
-    if (netplayCoop() && cfgFogDistance < 100) { return 1.0f; }
+    /* A network mission: the level's own fog on every machine, as with the
+     * draw distance above (FORK-N2). */
+    if (netplayCoop()) { return 1.0f; }
     return (f32)cfgFogDistance / 100.0f;
 }
 
