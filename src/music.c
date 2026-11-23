@@ -827,6 +827,35 @@ void musicSeqPlayerInit(void)
     amStartAudioThread();
 }
 
+#ifdef PORT
+/* FORK-N4: the wait for a sequence player to stop, made safe. musicTrackNStop
+ * only sends a stop when the player's state already reads "playing". A play
+ * sent just before (a fade-in on the stage's last frames, say) has not
+ * changed the state yet, so no stop is sent; the play then lands, the player
+ * runs with nothing left to stop it, and the game's own `while
+ * (alCSPGetState(...));` never ends. On the cartridge the title screen sits
+ * between two stages and hides this; a co-op session loads one mission
+ * straight after another and hung in Jungle -> Control on two machines at
+ * the same tick. So: while waiting, a player found playing is stopped from
+ * here; and the wait sleeps instead of spinning, which also lets the audio
+ * thread get on with it. */
+static void musicWaitStopped(ALCSPlayer *seqp)
+{
+    extern void sysSleep(u32 micros);
+    s32 n = 0;
+
+    while (alCSPGetState(seqp) != AL_STOPPED)
+    {
+        if (alCSPGetState(seqp) == AL_PLAYING && (n % 50) == 0)
+        {
+            alCSPStop(seqp);
+        }
+        n++;
+        sysSleep(1000);
+    }
+}
+#endif
+
 /**
  * 7A7C	70006E7C
  * If sound boot flag is set, nothing happens.
@@ -860,8 +889,12 @@ void musicTrack1Play(s32 track)
 
     g_musicXTrack1CurrentTrackNum = track;
 
+#ifdef PORT
+    musicWaitStopped(g_musicXTrack1SeqPlayer);
+#else
     while (alCSPGetState(g_musicXTrack1SeqPlayer))
         ;
+#endif
 
     romAddress = (void *)g_musicDataTable->seqArray[g_musicXTrack1CurrentTrackNum].address;
 
@@ -1058,8 +1091,12 @@ void musicTrack2Play(s32 track)
 
     g_musicXTrack2CurrentTrackNum = track;
 
+#ifdef PORT
+    musicWaitStopped(g_musicXTrack2SeqPlayer);
+#else
     while (alCSPGetState(g_musicXTrack2SeqPlayer))
         ;
+#endif
 
     romAddress = (void *)g_musicDataTable->seqArray[g_musicXTrack2CurrentTrackNum].address;
 
@@ -1255,8 +1292,12 @@ void musicTrack3Play(s32 track)
 
     g_musicXTrack3CurrentTrackNum = track;
 
+#ifdef PORT
+    musicWaitStopped(g_musicXTrack3SeqPlayer);
+#else
     while (alCSPGetState(g_musicXTrack3SeqPlayer))
         ;
+#endif
 
     romAddress = (void *)g_musicDataTable->seqArray[g_musicXTrack3CurrentTrackNum].address;
 
