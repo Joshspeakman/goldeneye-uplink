@@ -3883,6 +3883,8 @@ void set_open_close_solo_watch_menu_to1(void)
 /* Co-op: the solo watch stops the whole game and has one set of pages, so one
  * player holds it at a time. */
 s32 g_CoopWatchOwner = 0;
+extern int netplayCoopReportActive(void);   /* port/src/netplay.c: the network mission report is up */
+extern Gfx *netplayCoopReport(Gfx *gdl);
 
 static s32 coopPartnerInWatch(void)
 {
@@ -5065,7 +5067,8 @@ void bondviewProcessInput(s8 stick_x, s8 stick_y, u16 buttons, u16 oldbuttons)
         )
 #ifdef PORT
         && isSoloRules()   /* co-op: Start opens Bond's watch, not the MP menu */
-        && !(g_CoopMode && coopPartnerInWatch()))   /* ... one player at a time */
+        && !(g_CoopMode && coopPartnerInWatch())   /* ... one player at a time */
+        && !netplayCoopReportActive())               /* ... and not over the mission report */
 #else
         && (getPlayerCount() == 1))
 #endif
@@ -9645,7 +9648,8 @@ Gfx *maybe_mp_interface(Gfx *gdl)
                                 osSyncPrintf("GE_COOP: all players down, mission failed\n");
                                 bossRunTitleStage();
                             }
-                            else if (joyGetButtons(get_cur_playernum(), 0xB000))
+                            else if (!netplayCoopReportActive()   /* fire answers the report there */
+                                     && joyGetButtons(get_cur_playernum(), 0xB000))
                             {
                                 mp_respawn_handler();
                             }
@@ -9675,6 +9679,9 @@ Gfx *maybe_mp_interface(Gfx *gdl)
     gdl = hudmsgBottomRender(gdl);
 #ifdef PORT
     PORT_HUD_SCALE_END(gdl);
+#endif
+#ifdef PORT
+    gdl = netplayCoopReport(gdl);   /* network co-op: the end-of-mission report (port/src/netplay.c) */
 #endif
 #ifdef PORT
     PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);

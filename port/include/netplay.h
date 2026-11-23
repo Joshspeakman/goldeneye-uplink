@@ -14,6 +14,9 @@ void netplayMatchOptions(void);   /* lv.c: apply the match's options at the titl
 int netplayOwnScreen(void);   /* bondview2.c: lay each player's view out as the whole screen */
 int netplayHidesPlayer(int playernum);   /* lv.c: run this player's pass without showing it */
 int netplayCoop(void);          /* the match is a co-op mission */
+int netplayCoopMissionEnd(void);        /* boss.c: 1 = the mission's end was taken over (report, then the next stage) */
+int netplayCoopReportActive(void);      /* the mission report is up */
+Gfx *netplayCoopReport(Gfx *gdl);       /* bondview2.c: the report, in a player's HUD pass */
 void netplayCoopOptions(void);  /* lv.c: the same options on every PC */
 u32 netplayWorldHash(int *guards);   /* guards and objectives, for the state check and the trace */
 int netplayViewPlayer(void);  /* the player this PC shows and hears, -1 = split screen */

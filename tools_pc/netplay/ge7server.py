@@ -112,6 +112,7 @@ class Match:
         self.advanced = time.monotonic()
         self.desyncs = 0
         self.over = False
+        self.quiet_limit = 12         # seconds a game may send nothing before it is dropped
 
     def send(self, seat, data):
         w = self.conn[seat]
@@ -283,6 +284,7 @@ class Room:
         delay = self.config["delay"]
         seed = secrets.randbits(64)
         match = Match(self, n, delay if delay > 0 else 2, seed)
+        match.quiet_limit = 45 if self.config["coop"] else 12     # a co-op game is silent while it loads the next mission
         match.fixed_delay = delay > 0                # otherwise measured from the games themselves before the start
         self.match = match
         self.last_result = None
@@ -532,11 +534,11 @@ class Server:
                         for s in range(match.n):
                             if not match.ready[s]:
                                 match.drop(s, "did not load in two minutes")
-                elif now - match.advanced > 12:               # someone stopped sending
+                elif now - match.advanced > match.quiet_limit:   # someone stopped sending
                     got = match.inputs.get(match.tick, {})
                     for s in range(match.n):
                         if match.alive[s] and s not in got:
-                            match.drop(s, "no input for 12 seconds")
+                            match.drop(s, f"no input for {match.quiet_limit} seconds")
 
     async def pinger(self):
         while True:

@@ -58,6 +58,8 @@
 #include "input.h"
 #include "netsock.h"
 #include "netplay.h"
+#include "fr.h"
+#include "textrelated.h"
 
 /* OSContPad has a field called errno; SDL.h pulls in the C library macro of
  * the same name. This file never uses the C one. */
@@ -92,6 +94,41 @@ static u32 s_fuzzSeed;
 static int s_installed;
 static long s_tick = -1;      /* match tick; -1 = no match running */
 static int s_matchOver;       /* a network match has ended: nothing more to do */
+
+/* Co-op campaign: one network session runs mission after mission. When a
+ * mission ends the report goes up and the world stops (s_end.active); when
+ * both players have pressed fire the next stage is loaded in place of the old
+ * one (s_chain) and the ticks carry on from where they stopped. Everything
+ * here is decided from the synced input records, so every machine decides
+ * the same thing on the same tick. */
+enum { END_COMPLETED, END_FAILED, END_KIA };
+static struct {
+    int active;                       /* the report is up */
+    int outcome;
+    int stage;                        /* the mission that ended */
+    long since;                       /* the tick it ended on */
+    int seconds;                      /* mission time */
+    int ready[MAXCONTROLLERS];
+    int leave[MAXCONTROLLERS];        /* ticks the back button has been held */
+    u16 prev[MAXCONTROLLERS];
+    int nobj;
+    int objStatus[10];
+    char objText[10][56];
+} s_end;
+static int s_chain;                   /* the stage is being replaced; the session stays */
+static int s_resume;                  /* frames went by without a stage: begin it again */
+static int s_leaving;                 /* on the way back to the room */
+static int s_stageLoads;              /* stages loaded in this session */
+static int s_curStage = -1;
+static int s_gone[MAXCONTROLLERS];    /* players the server dropped */
+static Uint32 s_graceUntil;           /* until then a silent network is a partner still loading */
+static int s_optAuto;                 /* tests: the report continues by itself */
+static int s_optFixSeed;              /* tests: every load of a stage gets the same seed */
+#define END_HOLDOFF 90                /* ticks before the report takes a press (players are still firing) */
+#define END_LEAVE_HOLD 60             /* ticks the back button is held to leave */
+#define LOAD_GRACE_MS 60000
+struct rec;
+static void reportTick(const struct rec *recs);
 
 static int s_port;
 static char s_joinHost[128];
@@ -134,8 +171,9 @@ static void status(const char *state, const char *message)
     if (!s_statusPath[0]) return;
     f = fopen(s_statusPath, "w");
     if (!f) return;
-    fprintf(f, "state=%s\nseat=%d\nplayers=%d\ntick=%ld\ndelay=%d\nlate=%ld\ndesyncs=%ld\ndropped=%ld\nmessage=%s\n",
-            state, s_mySlot + 1, s_players, s_tick, s_delay, s_lateTicks, s_desyncs, s_drops, message ? message : "");
+    fprintf(f, "state=%s\nseat=%d\nplayers=%d\ntick=%ld\ndelay=%d\nlate=%ld\ndesyncs=%ld\ndropped=%ld\nmessage=%s\nmission=%d\nmissions=%d\n",
+            state, s_mySlot + 1, s_players, s_tick, s_delay, s_lateTicks, s_desyncs, s_drops, message ? message : "",
+            s_curStage, s_stageLoads);
     fclose(f);
 }
 
@@ -168,6 +206,8 @@ static void parseOpts(const char *o)
         else if (!strcmp(tok, "seat")) s_optSeat = (int)strtol(eq, NULL, 10);
         else if (!strcmp(tok, "coop")) s_optCoop = (int)strtol(eq, NULL, 10) != 0;
         else if (!strcmp(tok, "god")) s_optGod = (int)strtol(eq, NULL, 10) != 0;
+        else if (!strcmp(tok, "auto")) s_optAuto = (int)strtol(eq, NULL, 10) != 0;
+        else if (!strcmp(tok, "fixseed")) s_optFixSeed = (int)strtol(eq, NULL, 10) != 0;
         else if (!strcmp(tok, "chars")) parseList(eq, s_optChars);
         else if (!strcmp(tok, "hcap")) parseList(eq, s_optHcap);
         else if (!strcmp(tok, "fov")) {
@@ -352,11 +392,36 @@ int netplayBootSeed(u64 *seed)
 /* lv.c lvlStageLoad, before anything of the stage is set up: the stage load
  * itself draws random numbers (spawn points), so every PC starts it from the
  * match's seed. No frame runs between the load and the match's first tick. */
+/* The seed of a stage load: the match's seed, and from the second load on the
+ * stage and how many loads came before, so a mission tried again does not
+ * play out the same way. */
+static u64 stageSeed(int stage)
+{
+    u64 s = s_seed;
+    if (s_stageLoads > 0 && !s_optFixSeed) {
+        s ^= (u64)(u32)stage * 0x9E3779B97F4A7C15ULL;
+        s ^= (u64)(u32)s_stageLoads * 0xC2B2AE3D27D4EB4FULL;
+    }
+    return s;
+}
+
 void netplayStageLoad(int stage)
 {
     if (!netplayActive() || stage == LEVELID_TITLE) return;
     if (!s_haveSeedEnv && s_role == ROLE_OFFLINE) s_seed = s_fuzzSeed;
-    g_randomSeed = 0x5DEECE66D1234567ULL ^ s_seed;
+    g_randomSeed = 0x5DEECE66D1234567ULL ^ stageSeed(stage);
+    s_curStage = stage;
+    s_stageLoads++;
+    if (s_stageLoads > 1 && getenv("GE_NETLOADDELAY")) {
+        SDL_Delay((Uint32)atoi(getenv("GE_NETLOADDELAY")));      /* tests: this machine loads slowly */
+    }
+    if (s_optCoop && s_stageLoads > 1) {
+        /* A later mission of the session: what the game's own menu does before
+         * it starts a solo stage (front.c: the briefing for the stage; the
+         * difficulty stays as it was set at boot). */
+        extern void set_solo_and_ptr_briefing(LEVELID stage);
+        set_solo_and_ptr_briefing((LEVELID)stage);
+    }
     if (s_optCoop) {
         /* A network mission uses no save file: -level_XX selects folder 1, which is
          * each PC's own (its options and chosen Bond would differ between PCs, and
@@ -628,6 +693,7 @@ static void handleMsg(const unsigned char *m)
         break;
     case MSG_DROP:
         s_drops++;
+        if (m[1] < MAXCONTROLLERS) s_gone[m[1]] = 1;
         sysLogPrintf(LOG_WARNING, "netplay: player %d left the match; their player now stands still", m[1] + 1);
         break;
     case MSG_REFUSE:
@@ -713,6 +779,26 @@ static void clientReady(void)
 
 /* Everything the simulation reads that the road to this frame could have left
  * different between PCs is set to a fixed value on the match's first tick. */
+/* The first tick of a stage, the first of the session or a later mission:
+ * the same starting point on every machine however long its load took. */
+static void stageBegin(void)
+{
+    extern s32 g_ControlsLockedFlag;
+    g_randomSeed = 0x00C0FFEE12345678ULL ^ stageSeed(s_curStage) ^ (s_stageLoads > 1 && !s_optFixSeed ? 0x1D872B41ULL * (u64)s_stageLoads : 0);
+    currentFrameCounter = 0;
+    previousFrameCounter = -1;
+    halfFrameCounter = 0;
+    isFrameCounterOdd = 0;
+    inputNetSeat(s_mySlot);
+    {
+        InputNetExtra waste;      /* whatever the devices did while the stage loaded */
+        inputNetTake(&waste);
+    }
+    if (s_chain || s_resume) g_ControlsLockedFlag = 0;
+    memset(&s_end, 0, sizeof s_end);
+    s_chain = s_resume = 0;
+}
+
 static void matchStart(void)
 {
     s_players = (int)getPlayerCount();
@@ -724,16 +810,7 @@ static void matchStart(void)
         s_mySlot = 0;
         if (s_matchOver) return;
     }
-    g_randomSeed = 0x00C0FFEE12345678ULL ^ s_seed;
-    currentFrameCounter = 0;
-    previousFrameCounter = -1;
-    halfFrameCounter = 0;
-    isFrameCounterOdd = 0;
-    inputNetSeat(s_mySlot);
-    {
-        InputNetExtra waste;      /* whatever the devices did while the stage loaded */
-        inputNetTake(&waste);
-    }
+    stageBegin();
     s_matchStartMs = SDL_GetTicks();
     sysLogPrintf(LOG_INFO, "netplay: match started, %d players, this PC is player %d, input delay %d ticks, tick 0", s_players, s_mySlot + 1, s_delay);
     status("playing", "");
@@ -777,7 +854,10 @@ static void waitForTick(long tick)
             sysLogPrintf(LOG_WARNING, "netplay: waiting on the network at tick %ld", tick);
             status("playing", "waiting on the network");
         }
-        if (SDL_GetTicks() - start > WAIT_LOST_MS) { serverLost("no data for 20 seconds"); return; }
+        if (SDL_GetTicks() - start > WAIT_LOST_MS && (Sint32)(SDL_GetTicks() - s_graceUntil) > 0) {
+            serverLost("no data for 20 seconds");
+            return;
+        }
         SDL_Delay(1);
     }
 }
@@ -822,6 +902,13 @@ static s32 netPlayback(struct contsample *samples, s32 last)
 
     last = (last + 1) % CONTSAMPLE_LEN;
     memset(pads, 0, sizeof pads);
+    if (s_tick >= 0 && s_chain && !s_matchOver && !matchLive()) {
+        /* between two missions: no stage, no tick; the session stays up */
+        if (s_role == ROLE_CLIENT) pump();
+        s_resume = 1;
+        memcpy(samples[last].pads, pads, sizeof pads);
+        return last;
+    }
     if (!matchLive() || s_matchOver) {
         if (s_tick >= 0) {
             sysLogPrintf(LOG_INFO, "netplay: match ended after %ld ticks (%.1f per second); %ld mismatches reported, %ld ticks waited on the network",
@@ -840,10 +927,17 @@ static s32 netPlayback(struct contsample *samples, s32 last)
     } else {
         struct rec recs[MAXCONTROLLERS];
         if (s_tick < 0) { matchStart(); s_tick = 0; }
+        else if (s_chain || s_resume) {
+            stageBegin();
+            s_graceUntil = SDL_GetTicks() + LOAD_GRACE_MS;      /* the partner may still be loading */
+            sysLogPrintf(LOG_INFO, "netplay: mission %d started (stage load %d of this session) at tick %ld", s_curStage, s_stageLoads, s_tick);
+            status("playing", "");
+        }
         if (s_matchOver) {
             portContLatest(pads);
         } else {
             runTick(recs);
+            if (s_end.active) reportTick(recs);
             if (s_optGod) {
                 for (int s = 0; s < s_players; s++) {
                     struct player *p = g_playerPointers[s];
@@ -859,6 +953,200 @@ static s32 netPlayback(struct contsample *samples, s32 last)
     }
     memcpy(samples[last].pads, pads, sizeof pads);
     return last;
+}
+
+/* ---- co-op campaign: the end of a mission ---------------------------------------- */
+
+static const struct { int stage; const char *name; } kMissions[] = {
+    {33, "Dam"}, {34, "Facility"}, {35, "Runway"}, {36, "Surface"}, {9, "Bunker"}, {20, "Silo"}, {26, "Frigate"},
+    {43, "Surface 2"}, {27, "Bunker 2"}, {22, "Statue"}, {24, "Archives"}, {29, "Streets"}, {30, "Depot"}, {25, "Train"},
+    {37, "Jungle"}, {23, "Control"}, {39, "Caverns"}, {41, "Cradle"}, {28, "Aztec"}, {32, "Egyptian"},
+};
+#define N_MISSIONS ((int)(sizeof kMissions / sizeof kMissions[0]))
+
+static int missionIndex(int stage)
+{
+    for (int i = 0; i < N_MISSIONS; i++) if (kMissions[i].stage == stage) return i;
+    return -1;
+}
+
+int netplayCoopReportActive(void)
+{
+    return s_end.active;
+}
+
+/* boss.c bossRunTitleStage: the game wants to leave the mission for its menus.
+ * 1 = taken over here (the report goes up; the stage stays until the players
+ * have answered it). 0 = let it go: not a network mission, the session is
+ * leaving anyway, or a player ended it from the watch (abort), which goes
+ * straight back to the room. Called every frame by some of its callers. */
+int netplayCoopMissionEnd(void)
+{
+    extern s32 objectiveGetCount(void);
+    extern s32 get_difficulty_for_objective(s32 objectiveIndex);
+    extern u8 *get_text_for_objective(int objectiveIndex);
+    extern DIFFICULTY lvlGetSelectedDifficulty(void);
+    extern s32 getMissiontimer(void);
+    extern s32 g_ControlsLockedFlag;
+    int down = 0, complete = 1;
+
+    if (!netplayCoop() || s_tick < 0 || s_matchOver || s_leaving) return 0;
+    if (s_chain || s_end.active) return 1;
+    if (missionIndex(s_curStage) < 0 || !matchLive()) return 0;
+    for (int i = 0; i < s_players; i++) {
+        struct player *p = g_playerPointers[i];
+        if (p && p->watch_animation_state != 0) return 0;         /* abort from the watch */
+        if (p && p->bonddead) down++;
+    }
+    memset(&s_end, 0, sizeof s_end);
+    for (s32 i = 0; i < objectiveGetCount() && i < 10; i++) {
+        u8 *text;
+        size_t n;
+        if (get_difficulty_for_objective(i) > (s32)lvlGetSelectedDifficulty()) continue;
+        text = get_text_for_objective(i);
+        if (!text) continue;
+        s_end.objStatus[s_end.nobj] = (int)get_status_of_objective(i);
+        if (s_end.objStatus[s_end.nobj] != OBJECTIVESTATUS_COMPLETE) complete = 0;
+        snprintf(s_end.objText[s_end.nobj], sizeof s_end.objText[0], "%s", (const char *)text);
+        n = strcspn(s_end.objText[s_end.nobj], "\r\n");
+        s_end.objText[s_end.nobj][n] = 0;
+        s_end.nobj++;
+    }
+    s_end.outcome = down >= s_players ? END_KIA : complete ? END_COMPLETED : END_FAILED;
+    if (getenv("GE_COOP_WIN") && s_end.outcome == END_FAILED) s_end.outcome = END_COMPLETED;      /* tests */
+    s_end.stage = s_curStage;
+    s_end.since = s_tick;
+    s_end.seconds = (int)(getMissiontimer() / 60);
+    for (int i = 0; i < MAXCONTROLLERS; i++) s_end.prev[i] = 0xFFFF;                             /* a held button is not a press */
+    s_end.active = 1;
+    g_ControlsLockedFlag = 1;
+    sysLogPrintf(LOG_INFO, "netplay: mission %d ended at tick %ld: %s, %d:%02d", s_end.stage, s_tick,
+                 s_end.outcome == END_COMPLETED ? "completed" : s_end.outcome == END_KIA ? "both players down" : "failed",
+                 s_end.seconds / 60, s_end.seconds % 60);
+    return 1;
+}
+
+/* The stage that follows the report: the next mission after a completed one,
+ * the same one again otherwise; -1 after the last mission. */
+static int reportNextStage(void)
+{
+    int i = missionIndex(s_end.stage);
+    if (s_end.outcome != END_COMPLETED) return s_end.stage;
+    return i >= 0 && i + 1 < N_MISSIONS ? kMissions[i + 1].stage : -1;
+}
+
+/* Once a tick while the report is up, from the synced records only. Fire (or
+ * A, or Start) from every player still in the session goes on; the back
+ * button held by one of them leaves for the room. */
+static void reportTick(const struct rec *recs)
+{
+    extern s32 g_ControlsLockedFlag;
+    extern void bossSetLoadedStage(LEVELID stage);
+    long age = s_tick - s_end.since;
+    int ready = 0, leave = 0, next;
+
+    g_ControlsLockedFlag = 1;                 /* the world stays stopped whatever a closing watch does */
+    for (int s = 0; s < s_players; s++) {
+        u16 b = recs[s].pad.button;
+        u16 pressed = (u16)(b & ~s_end.prev[s]);
+        s_end.prev[s] = b;
+        if (s_gone[s]) { ready++; continue; }
+        if (age >= END_HOLDOFF) {
+            if (pressed & (A_BUTTON | Z_TRIG | START_BUTTON)) s_end.ready[s] = 1;
+            if (b & B_BUTTON) { if (++s_end.leave[s] >= END_LEAVE_HOLD) leave = 1; } else s_end.leave[s] = 0;
+        }
+        if (s_optAuto) { leave = 0; if (age >= END_HOLDOFF + 60) s_end.ready[s] = 1; }
+        ready += s_end.ready[s];
+    }
+    if (!leave && ready < s_players) return;
+    next = leave ? -1 : reportNextStage();
+    s_end.active = 0;
+    g_ControlsLockedFlag = 0;
+    if (next < 0) {
+        s_leaving = 1;
+        sysLogPrintf(LOG_INFO, "netplay: %s at tick %ld", leave ? "back to the room" : "the last mission is done", s_tick);
+        bossSetLoadedStage(LEVELID_TITLE);
+        return;
+    }
+    s_chain = 1;
+    s_graceUntil = SDL_GetTicks() + LOAD_GRACE_MS;
+    sysLogPrintf(LOG_INFO, "netplay: loading mission %d at tick %ld", next, s_tick);
+    bossSetLoadedStage((LEVELID)next);
+}
+
+#define REPORT_PITCH 14     /* one line of the report, in view units */
+static Gfx *reportLine(Gfx *gdl, s32 cx, s32 *y, const char *text, u32 colour, int centred, s32 leftX)
+{
+    s32 th = 0, tw = 0, x, ty = *y;
+    textMeasure(&th, &tw, (char *)text, ptrFontZurichBoldChars, ptrFontZurichBold, 0);
+    x = centred ? cx - tw / 2 : leftX;
+    gdl = textRender(gdl, &x, &ty, (char *)text, ptrFontZurichBoldChars, ptrFontZurichBold, colour, viGetX(), viGetY(), 0, 0);
+    *y += REPORT_PITCH;
+    return gdl;
+}
+
+/* bondview2.c, in each player's HUD pass: the mission report. A re-creation in
+ * the game's own font of what its report page says (status, objectives,
+ * time); the game's page itself lives in the menus, which a network session
+ * never enters. */
+Gfx *netplayCoopReport(Gfx *gdl)
+{
+    extern s32 get_cur_playernum(void);
+    static const char *kTitle[] = { "MISSION COMPLETE", "MISSION FAILED", "KILLED IN ACTION" };
+    static const char *kStatus[] = { "Incomplete", "Completed", "Failed" };
+    char line[96];
+    s32 left, top, w, h, cx, y, lx, rx;
+    int me, mi, next, ni, others = 0;
+
+    if (!s_end.active) return gdl;
+    me = (int)get_cur_playernum();
+    left = viGetViewLeft(); top = viGetViewTop(); w = viGetViewWidth(); h = viGetViewHeight();
+    cx = left + w / 2;
+    lx = left + w / 9;
+    rx = left + w - w / 9;
+    y = top + h / 10;
+    mi = missionIndex(s_end.stage);
+    next = reportNextStage();
+    ni = missionIndex(next);
+    gdl = microcode_constructor(gdl);
+    gdl = microcode_constructor_related_to_menus(gdl, left + w / 16, top + h / 16, left + w - w / 16, top + h - h / 16, 0x000000C0);
+    gdl = reportLine(gdl, cx, &y, mi >= 0 ? kMissions[mi].name : "", 0xFFFFFFFF, 1, 0);
+    gdl = reportLine(gdl, cx, &y, kTitle[s_end.outcome],
+                     s_end.outcome == END_COMPLETED ? 0x70E070FF : 0xF06050FF, 1, 0);
+    y += REPORT_PITCH / 2;
+    for (int i = 0; i < s_end.nobj; i++) {
+        int st = s_end.objStatus[i];
+        const char *word = kStatus[st >= 0 && st <= 2 ? st : 0];
+        s32 th = 0, tw = 0, sy = y;
+        textMeasure(&th, &tw, (char *)word, ptrFontZurichBoldChars, ptrFontZurichBold, 0);
+        gdl = reportLine(gdl, cx, &sy, word, st == OBJECTIVESTATUS_COMPLETE ? 0x70E070FF : 0xF06050FF, 0, rx - tw);
+        /* the objective's text, cut to what fits beside its status */
+        for (int keep = (int)strlen(s_end.objText[i]); keep > 0; keep--) {
+            s32 lh = 0, lw = 0;
+            if (keep == (int)strlen(s_end.objText[i])) snprintf(line, sizeof line, "%c. %s", 'a' + i, s_end.objText[i]);
+            else snprintf(line, sizeof line, "%c. %.*s...", 'a' + i, keep, s_end.objText[i]);
+            textMeasure(&lh, &lw, line, ptrFontZurichBoldChars, ptrFontZurichBold, 0);
+            if (lx + lw <= rx - tw - 6) break;
+        }
+        gdl = reportLine(gdl, cx, &y, line, 0xFFFFFFFF, 0, lx);
+    }
+    y += REPORT_PITCH / 2;
+    snprintf(line, sizeof line, "Time  %d:%02d", s_end.seconds / 60, s_end.seconds % 60);
+    gdl = reportLine(gdl, cx, &y, line, 0xFFFFFFFF, 0, lx);
+    y = top + h - h / 16 - 3 * REPORT_PITCH;
+    for (int s = 0; s < s_players; s++) if (s != me && !s_gone[s] && !s_end.ready[s]) others++;
+    if (me >= 0 && me < MAXCONTROLLERS && s_end.ready[me]) {
+        snprintf(line, sizeof line, "%s", others ? "Waiting for your partner" : "Loading");
+    } else if (next < 0) {
+        snprintf(line, sizeof line, "Fire: back to the room (last mission)");
+    } else if (s_end.outcome == END_COMPLETED) {
+        snprintf(line, sizeof line, "Fire: next mission, %s", ni >= 0 ? kMissions[ni].name : "");
+    } else {
+        snprintf(line, sizeof line, "Fire: try again");
+    }
+    gdl = reportLine(gdl, cx, &y, line, 0xE8C060FF, 1, 0);
+    gdl = reportLine(gdl, cx, &y, "Hold Use: back to the room", 0xB0B0B0FF, 1, 0);
+    return combiner_bayer_lod_perspective(gdl);
 }
 
 /* Game thread, once per frame (libultra.c). Keeps the playback hook in place:

@@ -2233,7 +2233,7 @@ int osSetTimer(OSTimer *timer, OSTime start, OSTime period,
     pt->os = timer;
     pt->periodUs = (uint32_t)portCyclesToUs(period);
     pt->fireUs = sysGetMicroseconds() + portCyclesToUs(start);
-    pt->active = 1;
+    __atomic_store_n(&pt->active, 1, __ATOMIC_RELEASE);
     sysLogPrintf(LOG_NOTE, "timer set: t=%p start=%lluus period=%uus mq=%p",
                  (void *)timer, (unsigned long long)portCyclesToUs(start),
                  pt->periodUs, (void *)mq);
@@ -2258,7 +2258,7 @@ static void portServiceTimers(void)
     int i;
     for (i = 0; i < PORT_MAX_TIMERS; ++i) {
         PortTimer *pt = &g_ptimers[i];
-        if (!pt->active) continue;
+        if (!__atomic_load_n(&pt->active, __ATOMIC_ACQUIRE)) continue;
         while (pt->fireUs <= now) {
             OSMesgQueue *mq = pt->os->mq;
             OSMesg msg = pt->os->msg;

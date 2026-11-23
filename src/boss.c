@@ -901,6 +901,14 @@ void bossMainloop(void)
  *     redirect to 70006950: A0=0x5A
  */
 void bossRunTitleStage(void) {
+#ifdef PORT
+    {
+        /* A network co-op mission ends in its report and the next stage, not in
+         * the menus (port/src/netplay.c). */
+        extern int netplayCoopMissionEnd(void);
+        if (netplayCoopMissionEnd()) { return; }
+    }
+#endif
     bossSetLoadedStage(LEVELID_TITLE);
 }
 

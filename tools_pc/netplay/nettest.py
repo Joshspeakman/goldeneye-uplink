@@ -283,6 +283,11 @@ def main():
     ap.add_argument("--mission", default="", help="co-op: the solo level number, as in -level_XX (33 Dam, 34 Facility...)")
     ap.add_argument("--difficulty", type=int, default=0, help="co-op: 0 Agent, 1 Secret Agent, 2 00 Agent")
     ap.add_argument("--god", action="store_true", help="players are topped up every tick (generated input survives)")
+    ap.add_argument("--end-at", type=int, default=0, help="co-op: every mission is ended at this game tick (GE_COOP_END)")
+    ap.add_argument("--win", action="store_true", help="co-op: an ended mission counts as completed, so the next one loads")
+    ap.add_argument("--auto", action="store_true", help="co-op: the mission report continues by itself")
+    ap.add_argument("--fixseed", action="store_true", help="co-op: every load of a stage gets the same seed")
+    ap.add_argument("--seed", type=int, default=0, help="the match seed (default: the server's)")
     ap.add_argument("--aspect", default="16:9")
     ap.add_argument("--fov", type=int, default=100)
     ap.add_argument("--delay", type=int, default=0)
@@ -294,6 +299,8 @@ def main():
     ap.add_argument("--show", action="store_true", help="leave the game windows visible")
     ap.add_argument("--server", default="", help="use a running match server (address:port) instead of starting one here")
     args = ap.parse_args()
+    if args.seed:
+        ge7server.secrets.randbits = lambda bits: args.seed          # the same match seed run after run
 
     exe, data, work = Path(args.exe), Path(args.data), Path(args.work)
     names = NAMES[:args.players]
@@ -322,7 +329,8 @@ def main():
         lb.send(t="join", code=code, name="tester-" + n, build=build, rom=rom)
         lb.wait("lobby")
         lobbies.append(lb)
-    host.send(t="config", config={"stage": args.stage, "scenario": args.scenario, "weapons": args.weapons, "length": args.length,
+    host.send(t="config", config={"coop": 1 if args.mission else 0, "mission": int(args.mission or 33), "difficulty": args.difficulty,
+                                  "stage": args.stage, "scenario": args.scenario, "weapons": args.weapons, "length": args.length,
                                   "aspect": args.aspect, "fov": args.fov, "delay": args.delay})
     end = time.time() + (4.5 if not args.delay else 0.3)      # two ping rounds, so the delay is measured
     while time.time() < end:
@@ -359,7 +367,11 @@ def main():
         if args.mission:
             del env["GE_STARTMP"]
             env["GE_COOP"] = "1"
-            env["GE_NETOPTS"] += ",coop=1" + (",god=1" if args.god else "")
+            env["GE_NETOPTS"] += ",coop=1" + (",god=1" if args.god else "") + (",auto=1" if args.auto else "")                 + (",fixseed=1" if args.fixseed else "")
+            if args.end_at:
+                env["GE_COOP_END"] = str(args.end_at)
+            if args.win:
+                env["GE_COOP_WIN"] = "1"
             game_args = [f"-level_{args.mission}"] + ([f"-hard{args.difficulty}"] if args.difficulty else [])
         if args.input == "fuzz":
             env["GE_NETFUZZ"] = str(100 + i * 77)
