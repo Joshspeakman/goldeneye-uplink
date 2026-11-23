@@ -9048,7 +9048,7 @@ void mp_respawn_handler(void)
             {
                 start_pos.x = x;
                 start_pos.z = z;
-                start_stan = (s32)(uintptr_t)tile;
+                start_stan = tile;  /* the whole pointer: (s32) cut it to 32 bits, fatal where the heap is above 4 GB (macOS) */
                 stan_height = bondviewYPositionRelated(tile, x, z);
                 start_pos.y = g_CurrentPlayer->eyeheight + stan_height;
                 g_CurrentPlayer->field_70 = stan_height;
