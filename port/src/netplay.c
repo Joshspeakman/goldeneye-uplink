@@ -993,6 +993,13 @@ const char *netplayCoopStageTokens(s32 stage)
     return NULL;
 }
 
+/* random.c GE_RNGLOG: the tick being computed (the last one whose inputs went
+ * out), or -1 outside a match. */
+long netplayTickNow(void)
+{
+    return s_tick >= 0 ? s_tick - 1 : -1;
+}
+
 int netplayCoopReportActive(void)
 {
     return s_end.active;

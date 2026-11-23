@@ -33,6 +33,7 @@
 
 #include <ultra64.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <random.h>
 
 u64 g_randomSeed = 0xAB8D9F7781280783ULL;
@@ -68,6 +69,28 @@ static void randomDrawLog(void)
     {
         const char *e = getenv("GE_D318R");
         s_on = (e && e[0] == '1') ? 1 : 0;
+    }
+    {
+        /* GE_RNGLOG=<first>-<last>: every draw made during those network ticks,
+         * with who asked for it. For finding the one draw two machines disagree
+         * about (FORK-N4): the lists are compared by function, tick by tick. */
+        static long s_lo = -2, s_hi = -2;
+        extern long netplayTickNow(void);
+        if (s_lo == -2)
+        {
+            const char *r = getenv("GE_RNGLOG");
+            s_lo = s_hi = -1;
+            if (r) { sscanf(r, "%ld-%ld", &s_lo, &s_hi); }
+        }
+        if (s_lo >= 0)
+        {
+            long t = netplayTickNow();
+            if (t >= s_lo && t <= s_hi)
+            {
+                osSyncPrintf("RNGLOG nt=%ld seed=%016llx ra=%p\n", t, (unsigned long long)g_randomSeed,
+                             __builtin_return_address(0));
+            }
+        }
     }
     if (s_on && s_n < MAXN)
     {
