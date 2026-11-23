@@ -357,7 +357,7 @@ def main():
             "GE_NETJOIN": f"{server_host if n not in lag else '127.0.0.1'}:{game_port}",
             "GE_NETTOKEN": st["token"],
             "GE_NETSTATUS": str(status),
-            "GE_NETOPTS": "seat={seat},seed={seed},len={length},weap={weapons},aim={aim},aspect={aspect},fov={fov}".format(seat=st["seat"], seed=st["seed"], **cfg)
+            "GE_NETOPTS": "seat={seat},seed={seed},len={length},weap={weapons},aim={aim},aspect={aspect},fov={fov}".format(seat=st["seat"], seed=st["seed"], **{k: v for k, v in cfg.items() if k != "seed"})
                           + ",chars=" + ".".join(map(str, st["chars"])) + ",hcap=" + ".".join(map(str, st["handicaps"])),
             "GE_STARTMP": f"{st['players']},{cfg['stage']},{cfg['scenario']}",
             "GE_MPVIRT": "3",
