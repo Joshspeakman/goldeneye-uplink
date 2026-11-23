@@ -297,6 +297,14 @@ static f32 simFovScale(void)
     return n > 0.0f ? n : portFovScale;
 }
 
+/* radar.c: how much taller than wide one canvas unit is on screen (see
+ * gfx_hud_pixel_aspect), so the round radar can be drawn round. */
+f32 portHudPixelAspect(void)
+{
+    f32 a = gfx_hud_pixel_aspect();
+    return (a > 0.5f && a < 2.0f) ? a : 1.0f;
+}
+
 f32 portNativeAspect(void)
 {
     f32 a = simAspect();
@@ -1581,7 +1589,8 @@ void videoSyncSplitScreen(void)
         extern s32 getPlayerCount(void);
         extern s32 lvlGetCurrentStageToLoad(void);
         static int lastSplit = -1;
-        int split = getPlayerCount() >= 2 && lvlGetCurrentStageToLoad() != LEVELID_TITLE;
+        extern int netplayOwnScreen(void);   /* a network match shows one player's view, laid out as in solo play */
+        int split = getPlayerCount() >= 2 && lvlGetCurrentStageToLoad() != LEVELID_TITLE && !netplayOwnScreen();
         if (split != lastSplit) { sysLogPrintf(LOG_NOTE, "D416 split=%d players=%d stage=%d", split, (int)getPlayerCount(), (int)lvlGetCurrentStageToLoad()); lastSplit = split; }
         gfx_set_split_screen(split);
     }

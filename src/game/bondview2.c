@@ -9546,7 +9546,16 @@ Gfx *maybe_mp_interface(Gfx *gdl)
 #ifdef PORT
     PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);
 #endif
+#ifdef PORT
+    /* Own-screen network view: the view is the whole (wide) screen, so the radar
+     * keeps its round shape and sits against the right edge, like the ammo
+     * display. In split screen it stays on the sub-view's own canvas. */
+    if (!MP_SPLIT_VIEW()) PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_RIGHT);
+#endif
     gdl = display_red_blue_on_radar(gdl);
+#ifdef PORT
+    if (!MP_SPLIT_VIEW()) PORT_HUD_ASPECT(gdl, GE_HUD_ASPECT_NONE);
+#endif
     return currentPlayerDrawFade(gdl);
 }
 

@@ -36,6 +36,15 @@ Gfx *display_red_blue_on_radar(Gfx *DL)
     s32 loop_start_left;
     s32 loop_start_top;
     f32 temp_f16;
+#ifdef PORT
+    /* Own-screen network view: the radar is drawn round. One canvas line is
+     * taller on screen than one canvas column is wide (the safe-area crop), so
+     * its height and the blips' vertical offsets are divided by that ratio.
+     * 1.0 in split screen and in solo play: nothing changes there. */
+    extern int netplayOwnScreen(void);
+    extern f32 portHudPixelAspect(void);
+    f32 radarPx = netplayOwnScreen() ? portHudPixelAspect() : 1.0f;
+#endif
 
 #if defined(VERSION_EU)
     #define RADAR_TOP_OFFSET 0x1d
@@ -83,6 +92,25 @@ Gfx *display_red_blue_on_radar(Gfx *DL)
     gDPSetCombineLERP(DL++, 0, 0, 0, PRIMITIVE, PRIMITIVE, 0, TEXEL0, 0, 0, 0, 0, PRIMITIVE, PRIMITIVE, 0, TEXEL0, 0);
     gDPSetPrimColor(DL++, 0, 0, 0x00, 0x00, 0x00, 0xA0);
 
+#ifdef PORT
+    if (radarPx != 1.0f)
+    {
+        s32 halfh4 = (s32) ((RADAR_RECT1_OFFSET * 4) / radarPx + 0.5f);   /* quarter lines */
+
+        gSPTextureRectangle(
+            DL++,
+            (start_left - 0x10) << 2,
+            (start_top << 2) - halfh4,
+            (start_left + 0x10) << 2,
+            (start_top << 2) + halfh4,
+            G_TX_RENDERTILE,
+            0,
+            0,
+            0x400,
+            (s32) (RADAR_RECT1_D * (RADAR_RECT1_OFFSET * 4.0f) / halfh4 + 0.5f));
+    }
+    else
+#endif
     gSPTextureRectangle(
         DL++,
         (start_left - 0x10) << 2,
@@ -90,8 +118,18 @@ Gfx *display_red_blue_on_radar(Gfx *DL)
         (start_left + 0x10) << 2,
         (start_top + RADAR_RECT1_OFFSET) << 2,
         G_TX_RENDERTILE,
+#ifdef PORT
+        /* The N64 samples a rectangle at whole pixels, so its half-texel start
+         * lands on texel centres. Scaled up, that start shows the disc from the
+         * middle of its first column and row: a straight cut down its left side
+         * and across its top. From 0 the rectangle covers the texture exactly
+         * (fast3d clamps a rectangle that shows its image exactly once). */
+        0,
+        0,
+#else
         0x10,
         0x10,
+#endif
         0x400,
         RADAR_RECT1_D);
     
@@ -185,7 +223,11 @@ Gfx *display_red_blue_on_radar(Gfx *DL)
 
                 // 0.017453292f = DegToRad(1)
                 loop_start_left = (s32) (sinf(temp_f28 * 0.017453292f) * temp_f2) + start_left;
+#ifdef PORT
+                loop_start_top = (s32) (cosf(temp_f28 * 0.017453292f) * temp_f2 * RADAR_VERT_SCALE / radarPx) + start_top;
+#else
                 loop_start_top = (s32) (cosf(temp_f28 * 0.017453292f) * temp_f2 * RADAR_VERT_SCALE) + start_top;
+#endif
                 
                 DL = microcode_constructor_related_to_menus(DL, loop_start_left - 2, loop_start_top - 2, loop_start_left + 2, loop_start_top + 2, 0x40);
                 DL = microcode_constructor_related_to_menus(DL, loop_start_left - 1, loop_start_top - 1, loop_start_left + 1, loop_start_top + 1, dl_color_2);

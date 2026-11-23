@@ -292,6 +292,15 @@ static bool g_split_screen = false;
  * whole window, bypassing the safe-area crop (which follows the game's last
  * viewport and so differed between the front end and a level). */
 static bool g_overlay_window_space = false;
+/* Height of one canvas line over the width of one canvas column on screen, for
+ * a HUD piece drawn in an aspect mode (gbiex.h G_ASPECT_*_EXT), or on a 4:3
+ * picture. 1.0 without the safe-area crop; with it the lines are stretched
+ * over the cropped height (about 1.08), which a round piece has to undo. */
+extern "C" float gfx_hud_pixel_aspect(void) {
+    if (!g_safe_area_crop_enabled || g_split_screen || g_gpSafeHeight <= 0.0f) return 1.0f;
+    return ((float)SCREEN_WIDTH - 2.0f) / ((4.0f / 3.0f) * g_gpSafeHeight);
+}
+
 extern "C" void gfx_set_split_screen(int on) {
     g_split_screen = !!on;
 }
@@ -3658,6 +3667,9 @@ static void gfx_sp_modify_vertex(uint16_t vtx_idx, uint8_t where, uint32_t val) 
 
 /* Intro blood (M-201): set while a texture rectangle is being drawn. */
 static bool s_in_texrect = false;
+/* The texel span of the rectangle being drawn (see the single-image clamp in
+ * the sampler setup). */
+static float s_texrect_s0, s_texrect_s1, s_texrect_t0, s_texrect_t1;
 
 static inline int gfx_lod_tile_offset(const int i) {
     /* Intro blood (M-201): a texture rectangle outside 2-cycle mode samples
@@ -4049,6 +4061,22 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
             if ((cmt & G_TX_CLAMP) && ((cmt & G_TX_MIRROR) || tex_height1 != tex_height2[i])) {
                 tm |= 1 << (2 * i + 1);
                 cmt &= ~G_TX_CLAMP;
+            }
+
+            /* A texture rectangle that shows its image exactly once (texels
+             * 0..width, 0..height) on a wrapping tile: clamp it for this draw.
+             * Scaled up, the filter otherwise blends each edge with the
+             * opposite one (the multiplayer radar grew a dark sliver on its
+             * left and dashes above it). A rectangle that starts half a texel
+             * in, as the game's own do, runs past the image and keeps the
+             * tile's wrap. */
+            if (s_in_texrect && !wrap_s[i] && !wrap_t[i] && !((cms | cmt) & G_TX_MIRROR) &&
+                !(tm & (3u << 2 * i)) && tex_width[i] > 0 && tex_height[i] > 0 &&
+                s_texrect_s0 >= 0.0f && s_texrect_t0 >= 0.0f &&
+                s_texrect_s1 > s_texrect_s0 && s_texrect_t1 > s_texrect_t0 &&
+                s_texrect_s1 <= (float)tex_width[i] + 0.05f && s_texrect_t1 <= (float)tex_height[i] + 0.05f) {
+                cms |= G_TX_CLAMP;
+                cmt |= G_TX_CLAMP;
             }
 
             if (rendering_state.textures[i]) {
@@ -5441,9 +5469,14 @@ static void gfx_dp_texture_rectangle(int32_t ulx, int32_t uly, int32_t lrx, int3
     }
     rdp.first_tile_index = tile;
 
+    s_texrect_s0 = uls / 32.0f;
+    s_texrect_s1 = lrs / 32.0f;
+    s_texrect_t0 = ult / 32.0f;
+    s_texrect_t1 = lrt / 32.0f;
     s_in_texrect = true;
     gfx_draw_rectangle(ulx, uly, lrx, lry);
     s_in_texrect = false;
+    s_texrect_s1 = s_texrect_t1 = 0.0f;      /* the image-rectangle path sets the flag too: no span, no clamp */
     if (saved_tile != tile) {
         rdp.textures_changed[0] = true;
         rdp.textures_changed[1] = true;
