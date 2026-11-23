@@ -1107,6 +1107,22 @@ void gunUpdateAndFireBothHands(void)
  * fires into the void, there may be graphical glitches with the beam.
  *
 */
+#ifdef PORT
+/* FORK-N4: whether a tracer is drawn is decided with a random number, and
+ * whether this function is called at all depends on where the gun's muzzle
+ * was RENDERED (gunCreateBeamForHand compares the first-person aim with the
+ * muzzle of the player's body model, which moves with the model's level of
+ * detail). Two machines with different Video.LodDistance called it a
+ * different number of times in the same tick (Frigate, tick 115: 275 draws
+ * against 274) and from there rolled different dice for everything. In a
+ * network session these draws come from a generator of their own; everywhere
+ * else they are the game's, as always. */
+extern u32 netplayCosmeticRandom(void);
+#define BEAM_RANDOM() netplayCosmeticRandom()
+#else
+#define BEAM_RANDOM() randomGetNext()
+#endif
+
 void CapBeamLengthAndDecideIfRendered(struct BeamRecord *arg0, ITEM_IDS item, coord3d *arg2, coord3d *arg3)
 {
     f32 phi_f12_2;
@@ -1175,7 +1191,7 @@ void CapBeamLengthAndDecideIfRendered(struct BeamRecord *arg0, ITEM_IDS item, co
         }
 
         // Laser beams are rendered more often than other normal weapons
-        arg0->unk28 = (-0.1f - ((f32) (u32)randomGetNext() * (1.0f / UINT_MAX) * 0.3f)) * phi_f12_2;
+        arg0->unk28 = (-0.1f - ((f32) (u32)BEAM_RANDOM() * (1.0f / UINT_MAX) * 0.3f)) * phi_f12_2;
     }
     else if (item == ITEM_WATCHLASER)
     {
@@ -1201,7 +1217,7 @@ void CapBeamLengthAndDecideIfRendered(struct BeamRecord *arg0, ITEM_IDS item, co
         }
 
         // Decide if a beam should be rendered for normal weapon bullets
-        arg0->unk28 = ((2.0f * ((f32) (u32)randomGetNext() * (1.0f / UINT_MAX))) - 1.0f) * arg0->unk20;
+        arg0->unk28 = ((2.0f * ((f32) (u32)BEAM_RANDOM() * (1.0f / UINT_MAX))) - 1.0f) * arg0->unk20;
     }
 
     if (arg0->unk1c <= arg0->unk28)

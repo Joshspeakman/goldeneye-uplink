@@ -1016,6 +1016,18 @@ const char *netplayCoopStageTokens(s32 stage)
     return NULL;
 }
 
+/* gunfire.c: a random number for something only drawn (whether a tracer shows).
+ * In a network session it must not come from the game's generator: how often
+ * it is asked for depends on what this machine rendered. */
+u32 netplayCosmeticRandom(void)
+{
+    extern u32 randomGetNext(void);
+    static u32 s = 0x2545F491U;
+    if (!netplayActive()) return randomGetNext();
+    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+    return s;
+}
+
 /* random.c GE_RNGLOG: the tick being computed (the last one whose inputs went
  * out), or -1 outside a match. */
 long netplayTickNow(void)
