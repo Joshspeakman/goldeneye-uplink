@@ -83,6 +83,11 @@ WEAPONS = ["Slappers Only!", "Pistols", "Throwing Knives", "Automatics", "Power 
            "Remote Mines", "Grenade Launchers", "Timed Mines", "Proximity Mines", "Rockets", "Lasers", "Golden Gun"]
 AIMS = ["Sight Off, Auto-Aim Off", "Sight On, Auto-Aim Off", "Sight Off, Auto-Aim On", "Sight On, Auto-Aim On"]
 ASPECTS = ["4:3", "16:10", "16:9", "21:9"]
+MISSIONS = [(33, "Dam"), (34, "Facility"), (35, "Runway"), (36, "Surface"), (9, "Bunker"), (20, "Silo"), (26, "Frigate"),
+            (43, "Surface 2"), (27, "Bunker 2"), (22, "Statue"), (24, "Archives"), (29, "Streets"), (30, "Depot"),
+            (25, "Train"), (37, "Jungle"), (23, "Control"), (39, "Caverns"), (41, "Cradle"), (28, "Aztec"),
+            (32, "Egyptian")]
+DIFFICULTIES = ["Agent", "Secret Agent", "00 Agent"]
 CHARACTERS = ["Bond", "Natalya", "Trevelyan", "Xenia", "Ourumov", "Boris", "Valentin", "Mishkin", "May Day", "Jaws",
               "Oddjob", "Baron Samedi", "Russian Soldier", "Russian Infantry", "Scientist", "Scientist (F)",
               "Russian Commandant", "Janus Marine", "Naval Officer", "Helicopter Pilot", "St. Petersburg Guard",
@@ -598,7 +603,8 @@ class LaunchView(QWidget):
 
     def row_rect(self, k):
         if self.view == "lobby":
-            return QRectF(70, self.TOP_Y + 220 + 36 * k, self.W - 140, 33)
+            pitch = 36 if len(self.lobby_rows()) <= 9 else 33
+            return QRectF(70, self.TOP_Y + 220 + pitch * k, self.W - 140, pitch - 3)
         y = self.fly_rect().top() + 70 if self.open >= 0 else self.TOP_Y + 14
         return QRectF(70, y + (self.ROW_H + self.ROW_GAP) * k, self.W - 140, self.ROW_H)
 
@@ -868,10 +874,10 @@ class LaunchView(QWidget):
         self.update()
         return True
 
-    def start_game(self, extra):
+    def start_game(self, extra, args=()):
         try:
             self.log_handle = open(self.data / "ge007.log", "w", encoding="utf-8", errors="replace")
-            self.process = subprocess.Popen([str(self.exe)], cwd=str(self.root), env=self.game_environment(extra),
+            self.process = subprocess.Popen([str(self.exe), *args], cwd=str(self.root), env=self.game_environment(extra),
                                             stdin=subprocess.DEVNULL, stdout=self.log_handle, stderr=subprocess.STDOUT,
                                             creationflags=CREATE_NO_WINDOW)
         except OSError as e:
@@ -1046,6 +1052,10 @@ class LaunchView(QWidget):
         if getattr(self, "_lobby_rows", None) is None:
             host = bool(self.lobby and self.lobby["you"] == 0)
             lock = not host
+            self.l_mode = Row("Game", [(0, "Deathmatch", "The multiplayer game: two to four players"),
+                                       (1, "Co-op Mission", "A story mission, two players together")], locked=lock)
+            self.l_mission = Row("Mission", [(num, name, "") for num, name in MISSIONS], locked=lock)
+            self.l_diff = Row("Difficulty", [(i, n, "") for i, n in enumerate(DIFFICULTIES)], locked=lock)
             self.l_stage = Row("Stage", [(i, n, f"Up to {m} players") for i, n, m in STAGES], locked=lock)
             self.l_scen = Row("Scenario", [(i, n, note) for i, n, note, _, _ in SCENARIOS], locked=lock)
             self.l_len = Row("Length", [(i, n, "") for i, n in enumerate(LENGTHS)], locked=lock)
@@ -1055,9 +1065,13 @@ class LaunchView(QWidget):
             self.l_fov = Row("Field of View", [(v, f"{v}%", "The same for everyone") for v in range(80, 135, 5)], locked=lock)
             self.l_char = Row("Your Character", [(-1, "Any", "The first one free")] + [(i, n, "") for i, n in enumerate(CHARACTERS)])
             self.l_hcap = Row("Your Health", [(i, n, "Handicap") for i, n in enumerate(HANDICAPS)])
-            self._lobby_rows = [self.l_stage, self.l_scen, self.l_len, self.l_weap, self.l_aim, self.l_aspect, self.l_fov,
-                                self.l_char, self.l_hcap]
-        return self._lobby_rows
+            self._lobby_rows = [self.l_mode, self.l_mission, self.l_diff, self.l_stage, self.l_scen, self.l_len, self.l_weap,
+                                self.l_aim, self.l_aspect, self.l_fov, self.l_char, self.l_hcap]
+        # a co-op mission has its own rows; both players are Bond, on the mission's own terms
+        if self.l_mode.value == 1:
+            return [self.l_mode, self.l_mission, self.l_diff, self.l_aspect, self.l_fov]
+        return [self.l_mode, self.l_stage, self.l_scen, self.l_len, self.l_weap, self.l_aim, self.l_aspect, self.l_fov,
+                self.l_char, self.l_hcap]
 
     def sync_lobby_rows(self):
         rows = self.lobby_rows()
@@ -1066,9 +1080,12 @@ class LaunchView(QWidget):
         for row, key in ((self.l_stage, "stage"), (self.l_scen, "scenario"), (self.l_len, "length"), (self.l_weap, "weapons"),
                          (self.l_aim, "aim"), (self.l_aspect, "aspect"), (self.l_fov, "fov")):
             row.select(cfg[key])
+        self.l_mode.select(cfg.get("coop", 0))
+        self.l_mission.select(cfg.get("mission", 33))
+        self.l_diff.select(cfg.get("difficulty", 0))
         self.l_char.select(me["char"])
         self.l_hcap.select(me["handicap"])
-        self.focus = min(self.focus, len(rows) - 1)
+        self.focus = min(self.focus, len(self.lobby_rows()) - 1)
 
     def lobby_row_changed(self, row):
         if row in (self.l_char, self.l_hcap):
@@ -1076,7 +1093,9 @@ class LaunchView(QWidget):
             self.link.send({"t": "me", "char": self.l_char.value, "handicap": self.l_hcap.value})
             return
         cfg = {"stage": self.l_stage.value, "scenario": self.l_scen.value, "length": self.l_len.value,
-               "weapons": self.l_weap.value, "aim": self.l_aim.value, "aspect": self.l_aspect.value, "fov": self.l_fov.value}
+               "weapons": self.l_weap.value, "aim": self.l_aim.value, "aspect": self.l_aspect.value, "fov": self.l_fov.value,
+               "coop": self.l_mode.value, "mission": self.l_mission.value, "difficulty": self.l_diff.value}
+        self.focus = min(self.focus, len(self.lobby_rows()) - 1)
         self.prefs["match"] = cfg
         self.link.send({"t": "config", "config": cfg})
 
@@ -1089,6 +1108,8 @@ class LaunchView(QWidget):
             return "Match in progress"
         if n < 2:
             return "Waiting for players"
+        if cfg.get("coop"):
+            return None if n == 2 else "A co-op mission takes exactly two players"
         stage = next(s for s in STAGES if s[0] == cfg["stage"])
         if n > stage[2]:
             return f"{stage[1]} takes up to {stage[2]} players"
@@ -1117,10 +1138,17 @@ class LaunchView(QWidget):
                 f"aspect={cfg['aspect']},fov={cfg['fov']},chars={'.'.join(map(str, st['chars']))},"
                 f"hcap={'.'.join(map(str, st['handicaps']))}")
         env = {"GE_NETJOIN": f"{self.server_addr[0]}:{self.server_addr[1]}", "GE_NETTOKEN": st["token"],
-               "GE_NETOPTS": opts, "GE_NETSTATUS": str(status), "GE_MPVIRT": "3",
-               "GE_STARTMP": f"{st['players']},{cfg['stage']},{cfg['scenario']}"}
+               "GE_NETOPTS": opts, "GE_NETSTATUS": str(status), "GE_MPVIRT": "3"}
+        args = []
+        if cfg.get("coop"):
+            # a story mission with two players: the solo stage and difficulty on the command line
+            env["GE_NETOPTS"] += ",coop=1"
+            env["GE_COOP"] = "1"
+            args = [f"-level_{cfg.get('mission', 33):02d}"] + ([f"-hard{cfg['difficulty']}"] if cfg.get("difficulty") else [])
+        else:
+            env["GE_STARTMP"] = f"{st['players']},{cfg['stage']},{cfg['scenario']}"
         self.match = st
-        if not self.start_game(env):
+        if not self.start_game(env, args):
             self.match = None
 
     # ------------------------------------------------------------ drawing
@@ -1209,6 +1237,8 @@ class LaunchView(QWidget):
                 self.text(p, pl["name"], body(19, True), QColor("white"), QRectF(r.left() + 10, r.top() + 27, r.width() - 20, 26),
                           Qt.AlignmentFlag.AlignLeft)
                 who = CHARACTERS[pl["char"]] if 0 <= pl["char"] < len(CHARACTERS) else "Any character"
+                if self.lobby["config"].get("coop"):
+                    who = "Bond"                      # a mission: everyone plays Bond
                 ping = "" if pl.get("ping") is None else f" · {pl['ping']} ms"
                 self.text(p, who + ping, body(12.5), DIM, QRectF(r.left() + 10, r.top() + 56, r.width() - 20, 18),
                           Qt.AlignmentFlag.AlignLeft, shadow=False)
@@ -1218,7 +1248,7 @@ class LaunchView(QWidget):
 
         rows = self.lobby_rows()
         top = self.row_rect(0).top() - 10
-        self.draw_panel(p, QRectF(54, top, b.width() - 108, 36 * len(rows) + 17))
+        self.draw_panel(p, QRectF(54, top, b.width() - 108, (36 if len(rows) <= 9 else 33) * len(rows) + 17))
         self.text(p, "MATCH" if host else "MATCH · THE HOST CHOOSES", din(14), DIM, QRectF(70, top - 24, 400, 18),
                   Qt.AlignmentFlag.AlignLeft, kern=3, shadow=False)
         self.draw_rows(p, compact=True)
@@ -1231,7 +1261,8 @@ class LaunchView(QWidget):
                   QRectF(54, self.H - 113, b.width() - 108, 22), Qt.AlignmentFlag.AlignHCenter)
         self.button(p, self.quit_rect(), "LEAVE", ("back",), False)
         if host:
-            self.button(p, self.play_rect(), "START MATCH", ("play",), True, problem is None)
+            self.button(p, self.play_rect(), "START MISSION" if self.lobby["config"].get("coop") else "START MATCH",
+                        ("play",), True, problem is None)
         else:
             self.button(p, self.play_rect(), "WAITING FOR HOST", ("play",), False, False)
 
@@ -1482,8 +1513,8 @@ def main():
             view.lobby_message({"t": "lobby", "code": "K7QM4X", "you": 0 if want != "lobby-guest" else 1, "state": "lobby", "result": None,
                                 "players": [{"name": "the maintainer", "char": 0, "handicap": 5, "ping": 12},
                                             {"name": "Sam", "char": 10, "handicap": 5, "ping": 48},
-                                            {"name": "Alex", "char": -1, "handicap": 5, "ping": 61}],
-                                "config": dict(ge7server.DEFAULT_CONFIG)})
+                                            {"name": "Alex", "char": -1, "handicap": 5, "ping": 61}][:2 if want == "lobby-coop" else 3],
+                                "config": dict(ge7server.DEFAULT_CONFIG, coop=1 if want == "lobby-coop" else 0)})
             view.link = None
         QTimer.singleShot(500, lambda: (view.grab().save(shot), app.quit()))
     auto = os.environ.get("GE007_LAUNCHER_AUTO")

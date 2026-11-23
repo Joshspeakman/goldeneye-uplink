@@ -48,9 +48,13 @@ DEFAULT_CONFIG = {
     "aspect": "16:9",
     "fov": 100,
     "delay": 0,          # input delay in ticks; 0 = from the measured round trip
+    "coop": 0,           # 1 = a co-op story mission (two players) instead of a multiplayer match
+    "mission": 33,       # co-op: the solo level number, as in -level_XX (33 = Dam)
+    "difficulty": 0,     # co-op: 0 Agent, 1 Secret Agent, 2 00 Agent
 }
 CONFIG_RANGE = {"stage": (1, 11), "scenario": (0, 7), "length": (0, 6), "weapons": (0, 13), "aim": (0, 3),
-                "fov": (50, 150), "delay": (0, 15)}
+                "fov": (50, 150), "delay": (0, 15), "coop": (0, 1), "difficulty": (0, 2)}
+MISSIONS = (33, 34, 35, 36, 9, 20, 26, 43, 27, 22, 24, 29, 30, 25, 37, 23, 39, 41, 28, 32)   # Dam .. Egyptian
 ASPECTS = ("4:3", "16:10", "16:9", "21:9")
 STAGE_MAX_PLAYERS = {8: 3, 9: 3, 10: 3, 11: 2}       # Bunker, Archives, Caverns: 3; Egyptian: 2
 SCENARIO_PLAYERS = {5: (4, 4), 6: (4, 4), 7: (3, 3)}  # 2v2, 3v1, 2v1
@@ -258,11 +262,15 @@ class Room:
                 self.config[key] = v
         if cfg.get("aspect") in ASPECTS:
             self.config["aspect"] = cfg["aspect"]
+        if cfg.get("mission") in MISSIONS:
+            self.config["mission"] = cfg["mission"]
 
     def start_problem(self):
         n = len(self.members)
         if n < 2:
             return "A match needs at least two players."
+        if self.config["coop"]:
+            return None if n == 2 else "A co-op mission takes exactly two players."
         if n > STAGE_MAX_PLAYERS.get(self.config["stage"], 4):
             return "That stage takes fewer players."
         lo, hi = SCENARIO_PLAYERS.get(self.config["scenario"], (2, 4))

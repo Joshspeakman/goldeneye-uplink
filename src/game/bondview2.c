@@ -9489,7 +9489,13 @@ Gfx *maybe_mp_interface(Gfx *gdl)
         }
     }
 
+#ifdef PORT
+    /* Co-op: objective changes are announced once a frame, from player 1's
+     * pass, to every player (objective_status.c). */
+    if (getPlayerCount() == 1 || (g_CoopMode && get_cur_playernum() == 0))
+#else
     if (getPlayerCount() == 1)
+#endif
     {
         display_objective_status_text_on_status_change();
     }

@@ -63,6 +63,8 @@ def main():
     ap.add_argument("--aspect", default="16:9")
     ap.add_argument("--build", default="crosstest")
     ap.add_argument("--name", default="")
+    ap.add_argument("--mission", type=int, default=0, help="host: a co-op story mission instead of a match (33 Dam, 34 Facility...)")
+    ap.add_argument("--difficulty", type=int, default=0)
     ap.add_argument("--fuzz", type=int, default=0, help="input generator seed (default: by seat)")
     ap.add_argument("--wait", type=int, default=900, help="how long to wait in the room for the others, seconds")
     ap.add_argument("--hidden", action="store_true", help="keep the game window hidden (GE_HIDDEN)")
@@ -86,7 +88,10 @@ def main():
     print(f"in room {ge7server.show_code(state['code'])} as player {state['you'] + 1}", flush=True)
     start = None
     if args.role == "host":
-        lobby.send(t="config", config={"stage": args.stage, "weapons": args.weapons, "aspect": args.aspect})
+        config = {"stage": args.stage, "weapons": args.weapons, "aspect": args.aspect}
+        if args.mission:
+            config.update(coop=1, mission=args.mission, difficulty=args.difficulty)
+        lobby.send(t="config", config=config)
         end = time.time() + args.wait
         while time.time() < end:
             state = lobby.wait("lobby", 30)
@@ -125,8 +130,17 @@ def main():
         env["GE_HIDDEN"] = "1"
     if args.dump:
         env["GE_NETDUMP"] = args.dump
+    game_args = []
+    if cfg.get("coop"):
+        # a co-op mission: the solo stage on the command line, players topped up so generated input survives
+        for key in ("GE_STARTMP", "GE_STARTWEAPON"):
+            env.pop(key, None)
+        env["GE_COOP"] = "1"
+        env["GE_NETOPTS"] += ",coop=1,god=1"
+        game_args = [f"-level_{cfg['mission']:02d}"] + ([f"-hard{cfg['difficulty']}"] if cfg.get("difficulty") else [])
+        print(f"co-op mission {cfg['mission']}, difficulty {cfg.get('difficulty', 0)}", flush=True)
     log = open(game / "crosstest.log", "w")
-    proc = subprocess.Popen([str(exe)], cwd=str(game), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([str(exe)] + game_args, cwd=str(game), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     end = time.time() + args.seconds + 240
     result = None
     while time.time() < end:

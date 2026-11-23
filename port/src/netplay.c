@@ -357,6 +357,14 @@ void netplayStageLoad(int stage)
     if (!netplayActive() || stage == LEVELID_TITLE) return;
     if (!s_haveSeedEnv && s_role == ROLE_OFFLINE) s_seed = s_fuzzSeed;
     g_randomSeed = 0x5DEECE66D1234567ULL ^ s_seed;
+    if (s_optCoop) {
+        /* A network mission uses no save file: -level_XX selects folder 1, which is
+         * each PC's own (its options and chosen Bond would differ between PCs, and
+         * the mission's end would write into it). With no folder the stage loads
+         * with defaults, netplayCoopOptions sets the options, nothing is saved. */
+        extern s32 selected_folder_num;
+        selected_folder_num = -1;
+    }
 }
 
 /* Own-screen view: this PC shows one player full screen instead of the split

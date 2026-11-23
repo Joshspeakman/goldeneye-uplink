@@ -9,6 +9,9 @@
 #include "bondview.h"
 #include "bondinv.h"
 #ifdef PORT
+#include "player.h"   /* co-op: g_CoopMode, set_cur_player */
+#endif
+#ifdef PORT
 #include <stdlib.h>
 /* set by bossReturnTitleStage so the (per-frame-polled) objective logs only
  * fire on the one call that actually gates the level-complete save. */
@@ -408,6 +411,22 @@ void display_objective_status_text_on_status_change(void)
                 {
                     strcat(&buffer, langGet(getStringID(LMISC, MISC_STR_2F_FAILED_LF)));
                 }
+#ifdef PORT
+                /* Co-op: the objective belongs to everyone, so every player is told. */
+                if (g_CoopMode)
+                {
+                    s32 saved = get_cur_playernum();
+                    s32 p;
+
+                    for (p = 0; p < getPlayerCount(); p++)
+                    {
+                        set_cur_player(p);
+                        hudmsgBottomShow(&buffer);
+                    }
+                    set_cur_player(saved);
+                }
+                else
+#endif
 #ifdef VERSION_US
                 hudmsgBottomShow(&buffer);
 #else
