@@ -163,6 +163,36 @@ typedef struct IpSchedTask {        /* mirror of OSScTask (src/sched.h) up to `l
 
 extern s32 getPlayerCount(void);
 extern PropRecord *g_OnScreenPropList[];
+extern u8 *g_VtxBuffers[3];         /* dyn.c: the two halves of the per-frame pool (vertices, matrices, lights) */
+
+/* FORK-N6: whether a model's matrices are where a drawn model's always are: wholly inside the per-frame pool.
+ * Model.render_pos is only written when the model is drawn (dynAllocate), and modelInit leaves the field as it
+ * found the memory. A model that exists but was never drawn (something a guard carries, the contents of a
+ * crate: props reached through weapons_held or the child chain, not through the on-screen list itself) holds
+ * whatever was there before, and the render thread then read its "matrices" through that: an access violation
+ * in gfx_decode_mtx_words at address -1, three minutes into a level at 120 fps. A pointer that passes can
+ * still be a frame or two old; then the words read are other frame data, never unmapped memory, and the
+ * motion gate in gfx_obj_frame_begin throws the instance out. */
+static unsigned s_objBadPtr;
+static int ip_mtx_in_pool(const void *p, int nmtx)
+{
+    const uintptr_t a = (uintptr_t) p;
+    const uintptr_t lo = (uintptr_t) g_VtxBuffers[0], hi = (uintptr_t) g_VtxBuffers[2];
+    return lo != 0 && (a & 7) == 0 && a >= lo && a < hi && (hi - a) >= (uintptr_t) nmtx * 64u;
+}
+
+/* Dev probe GE_D955_BADPTR (docs/dev/GE-ENV-PROBES.md): 1 = from the 300th snapshot on, every frame also offers a
+ * copy of the first on-screen model with its matrix pointer set to -1 (what a never-drawn model can hold): the
+ * check above must leave it out. 2 = the same with the check switched off: reproduces the FORK-N6 crash. */
+static int ip_badptr_probe(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("GE_D955_BADPTR");
+        v = e ? atoi(e) : 0;
+    }
+    return v;
+}
 
 /* D955: add one model instance to the snapshot. */
 static void ip_obj_add(IpSnap *s, Model *m, PropRecord *prop, int group, int group_is_rigid)
@@ -170,6 +200,14 @@ static void ip_obj_add(IpSnap *s, Model *m, PropRecord *prop, int group, int gro
     IpObjInst *o;
     int i;
     if (m == NULL || m->render_pos == NULL || m->obj == NULL || m->obj->numMatrices <= 0) {
+        return;
+    }
+    if (!ip_mtx_in_pool(m->render_pos, m->obj->numMatrices) && ip_badptr_probe() != 2) {
+        s_objBadPtr++;
+        if (s_objBadPtr == 1 || s_objBadPtr == 1000 || s_objBadPtr == 100000) {
+            sysLogPrintf(LOG_NOTE, "D955 obj: left out a model whose matrices are not in the frame pool (never drawn): "
+                         "prop type %d, pointer %p, %u so far", prop->type, (void *) m->render_pos, s_objBadPtr);
+        }
         return;
     }
     for (i = 0; i < s->obj_n; i++) {
@@ -219,6 +257,21 @@ static void ip_snapshot_objs(IpSnap *s)
     for (i = 0; i < 800 && g_OnScreenPropList[i] != NULL; i++) {
         PropRecord *prop = g_OnScreenPropList[i];
         group++;
+        if (i == 0 && ip_badptr_probe() && s->obj_serial >= 300) {      /* dev probe, see ip_badptr_probe */
+            static Model s_fake;
+            Model *src = NULL;
+            if (prop->type == PROP_TYPE_CHR && prop->chr != NULL) {
+                src = prop->chr->model;
+            } else if ((prop->type == PROP_TYPE_OBJ || prop->type == PROP_TYPE_WEAPON || prop->type == PROP_TYPE_DOOR) &&
+                       prop->obj != NULL) {
+                src = prop->obj->model;
+            }
+            if (src != NULL) {
+                s_fake = *src;
+                s_fake.render_pos = (void *) (uintptr_t) -1;
+                ip_obj_add(s, &s_fake, prop, 9999, 0);
+            }
+        }
         if (prop->type == PROP_TYPE_CHR && prop->chr != NULL) {
             ChrRecord *chr = prop->chr;
             ip_obj_add(s, chr->model, prop, group, 0);
