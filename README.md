@@ -9,9 +9,16 @@
   Linux, Steam Deck and macOS (Apple Silicon).
 </p>
 
-> **This fork: network play.** Two to four players, one per PC, each with a full screen to themselves, over a
-> local network or the internet. Guide: [docs/netplay.md](docs/netplay.md). Launcher: `tools_pc/launcher/`,
-> match server: `tools_pc/netplay/`, portable installer: `tools_pc/installer/`. Design notes: findings `FORK-N1`.
+> **This project: GoldenEye 007 with online play.** Deathmatch for two to four players and the story missions
+> as a two-player co-op campaign, each player on their own PC or Mac with the whole screen, through a match
+> server on the internet or on a local network. It has its own launcher, match server and installers.
+> Guide: [docs/netplay.md](docs/netplay.md). Launcher: `tools_pc/launcher/`, match server: `tools_pc/netplay/`,
+> installers: `tools_pc/installer/`. Design notes: findings `FORK-N1` to `FORK-N4` in `docs/dev/findings.md`.
+>
+> It began as a fork of the [GoldenEye 007 PC port](https://github.com/jkdansereau/goldeneye-pc-port) (v0.6.0)
+> and is developed on its own from here; the co-op rules build on basinwebb-ctrl's prototype (upstream issue
+> #169). Everything below this note is the port's own description and still holds for the game itself. The
+> download link below is the original port's; this project's builds are on this repository's Releases page.
 
 The GoldenEye 007 PC Port is a native port built from the game's own
 reconstructed source code (the [GoldenEye 007 decompilation](https://github.com/n64decomp/007)),
