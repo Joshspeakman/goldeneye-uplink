@@ -31,6 +31,7 @@ For tests (every installed-launcher check drives these):
                                lobby-coop | lobby-server | lobby-lan-guest | connecting | host-server | join-error | keys), at GE007_LAUNCHER_TIME
                                seconds into the animation (default 1.1)
   GE007_LAUNCHER_NO_ART_FETCH  never download the artwork
+  GE007_LAUNCHER_SCALE         draw the window at this size (0.5-1; normally it fits itself to small screens)
   GE007_LAUNCHER_SERVER        the match server for this run (as typed in the Server field)
 """
 from __future__ import annotations
@@ -47,7 +48,7 @@ import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QImage, QRegion, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QImage, QRegion, QTransform, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenuBar, QMessageBox, QWidget
 
 HERE = Path(__file__).resolve().parent
@@ -166,7 +167,8 @@ class LaunchView(QWidget):
         self.refresh_ready()
 
         self.setWindowTitle("GoldenEye 007")
-        self.setFixedSize(W, H)
+        self.scale = fit_scale(self.screen() or QGuiApplication.primaryScreen())
+        self.setFixedSize(round(W * self.scale), round(H * self.scale))
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setWindowIcon(self._icon())
@@ -207,17 +209,21 @@ class LaunchView(QWidget):
             self.title_big.set_logo(self.logo)
             self.title_small.set_logo(self.logo)
             self.setWindowIcon(self._icon())
-        for word in self.pad.poll():
+        # the controller acts only on the window in front (polled always, so state stays current)
+        for word in self.pad.poll(self.isActiveWindow() and self.isVisible()):
             self.pad_word(word)
         self.caret_on = int(self.now() * 1.9) % 2 == 0
-        self.update(self.dirty())
+        region = self.dirty()
+        if self.scale != 1.0 and not region.isEmpty():
+            region = QTransform.fromScale(self.scale, self.scale).map(region)
+        self.update(region)
 
     def dirty(self) -> QRegion:
         """What has to be drawn again for the next frame: everything when the still picture changed (the drift
         moved a pixel, something was chosen), else only the parts that move."""
         t = self.frame_t = self.now()
         dim = 0.75 if self.view == "lobby" else 1.0
-        dpr = self.devicePixelRatioF() or 1.0
+        dpr = (self.devicePixelRatioF() or 1.0) * self.scale
         full = QRegion(0, 0, W, H)
         if self.view == "connecting":
             return full
@@ -620,17 +626,21 @@ class LaunchView(QWidget):
         return None
 
     # ------------------------------------------------------------ input
+    def pos(self, e) -> QPointF:
+        """Where an event is in the launcher's own 1120 x 760 layout (the window may be drawn smaller)."""
+        return e.position() / self.scale
+
     def mouseMoveEvent(self, e):
-        h = self.hit(e.position())
+        h = self.hit(self.pos(e))
         if h != self.hover:
             self.hover = h
             self.setCursor(Qt.CursorShape.PointingHandCursor if h else Qt.CursorShape.ArrowCursor)
 
     def mousePressEvent(self, e):
-        self.pressed = self.hit(e.position())
+        self.pressed = self.hit(self.pos(e))
 
     def mouseReleaseEvent(self, e):
-        h, p = self.hit(e.position()), self.pressed
+        h, p = self.hit(self.pos(e)), self.pressed
         self.pressed = None
         if h is None or h != p:
             self.stop_editing()
@@ -1293,7 +1303,8 @@ class LaunchView(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        self.paint(p)
+        p.scale(self.scale, self.scale)
+        self.paint(p, self.scale)
         p.end()
 
     HINTS = QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.TextAntialiasing
@@ -1310,12 +1321,12 @@ class LaunchView(QWidget):
                 self.now() - self.copied_at < 1.6, self.probe is not None, self.play_enabled, self.no_rom, self.note,
                 self.hero is None, self.logo is None, len(self.photos), self.lan_text, self.lan_room, self.server_addr, self.pad.connected())
 
-    def paint(self, p: QPainter):
+    def paint(self, p: QPainter, scale: float = 1.0):
         """A frame is one copy of a finished picture (the backdrop and everything still, rebuilt only when one of
         them changes) plus the few things that move: sparks behind the panels, the title's light, the dots."""
         p.setRenderHints(self.HINTS)
         t, self.frame_t = (self.frame_t if self.frame_t is not None else self.now()), None   # the time dirty() used
-        dpr = p.device().devicePixelRatioF() or 1.0
+        dpr = (p.device().devicePixelRatioF() or 1.0) * scale   # the cached layers: device pixels per layout point
         dim = 0.75 if self.view == "lobby" else 1.0
         bg = self.backdrop.key(self.hero, t, dim, dpr)
         if self.view == "connecting":
@@ -1900,6 +1911,21 @@ def dark_title_bar(window):
         pass
 
 
+def fit_scale(screen) -> float:
+    """1, or smaller so the whole window and its title bar fit the screen (a 1080p display at 150% leaves
+    about 1280 x 720 points). GE007_LAUNCHER_SCALE sets it, for tests."""
+    forced = os.environ.get("GE007_LAUNCHER_SCALE")
+    if forced:
+        try:
+            return max(0.5, min(1.0, float(forced)))
+        except ValueError:
+            pass
+    if screen is None:
+        return 1.0
+    room = screen.availableGeometry()
+    return max(0.5, min(1.0, (room.width() - 24) / W, (room.height() - 56) / H))
+
+
 def launcher_settings():
     """Where the launcher remembers a game folder it was shown (Find Game), outside any game folder."""
     from PySide6.QtCore import QSettings
@@ -1992,11 +2018,13 @@ def main():
         elif want == "keys":
             view.sheet = 1
             view.open_guide()
-        img = QPixmap(round(W * 2), round(H * 2))
+        k = view.scale
+        img = QPixmap(round(W * k * 2), round(H * k * 2))
         img.setDevicePixelRatio(2.0)
         img.fill(Qt.GlobalColor.black)
         painter = QPainter(img)
-        view.paint(painter)
+        painter.scale(k, k)
+        view.paint(painter, k)
         painter.end()
         img.save(shot)
         return 0
