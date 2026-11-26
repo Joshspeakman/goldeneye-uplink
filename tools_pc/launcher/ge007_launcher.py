@@ -28,7 +28,7 @@ For tests (every installed-launcher check drives these):
   GE007_LAUNCHER_GAMEENV       K=V;K=V, extra environment for the game
   GE007_LAUNCHER_SHOT          <png>: render one screen to a file and quit (with GE007_LAUNCHER_VIEW =
                                main | host | join | section:<name> | lobby | lobby-guest | lobby-lan |
-                               lobby-coop | lobby-server | connecting | host-server | join-error | keys), at GE007_LAUNCHER_TIME
+                               lobby-coop | lobby-server | lobby-lan-guest | connecting | host-server | join-error | keys), at GE007_LAUNCHER_TIME
                                seconds into the animation (default 1.1)
   GE007_LAUNCHER_NO_ART_FETCH  never download the artwork
   GE007_LAUNCHER_SERVER        the match server for this run (as typed in the Server field)
@@ -106,6 +106,7 @@ class LaunchView(QWidget):
         self.prefs = self._read_prefs()
         self.fixed_time = fixed_time
         self.t0 = time.monotonic()
+        self.frame_t = None
         self.process = None
         self.log_handle = None
         self.started = 0.0
@@ -122,7 +123,8 @@ class LaunchView(QWidget):
         self.lobby = None
         self.lobby_note = ""
         self.match = None
-        self.lan_text = ""
+        self.lan_text = ""                   # this machine's addresses, when it hosts on the local network
+        self.lan_room = False                # a local-network room: hosted here, or joined by the host's address
         self.copied_at = -10.0
         self._lobby_rows = None
         # what the file says under a field: (row key, sentence, colour)
@@ -206,15 +208,17 @@ class LaunchView(QWidget):
     def dirty(self) -> QRegion:
         """What has to be drawn again for the next frame: everything when the still picture changed (the drift
         moved a pixel, something was chosen), else only the parts that move."""
-        t = self.now()
+        t = self.frame_t = self.now()
         dim = 0.75 if self.view == "lobby" else 1.0
         dpr = self.devicePixelRatioF() or 1.0
         full = QRegion(0, 0, W, H)
-        if self.view == "connecting" or self.sheet >= 0 or self.guide:
-            return full if self.view == "connecting" else QRegion()
+        if self.view == "connecting":
+            return full
         if (self.signature(), dpr) != getattr(self, "_still_sig", None) or \
                 self.backdrop.key(self.hero, t, dim, dpr) != getattr(self, "_base_key", None):
             return full
+        if self.sheet >= 0 or self.guide:
+            return QRegion()                      # a sheet over the window holds still
         region = QRegion()
         last = getattr(self, "_last_sparks", [])
         now = [r for r, _, _ in self.backdrop.spark_places(t, dim)]
@@ -304,7 +308,7 @@ class LaunchView(QWidget):
                        summary=lambda: f"Intro: {self.intro_row.label.lower()} · FPS counter {self.fps_row.label.lower()}")
         files = Section("Files", [Row("folder", "Game Folder", [("", "Open", "The game, its settings and saves")], activate=self.open_files),
                                   Row("log", "Last Log", [("", "Open", "What the game wrote the last time it ran")], activate=self.open_log),
-                                  Row("guide", "Your Own Server", [("", "Open the guide", "Run a match server on Fly.io: tools/netplay in the game folder")],
+                                  Row("guide", "Your Own Server", [("", "Open the guide", "Run a match server of your own (tools/netplay/SERVER.md)")],
                                       activate=self.open_server_guide)],
                         headline=lambda: "Folder · Log",
                         summary=lambda: "Folder, last log, your own server")
@@ -463,7 +467,7 @@ class LaunchView(QWidget):
 
     def dossier_row_rect(self, k):
         pg = self.page_rect()
-        return QRectF(pg.left() + 38, pg.top() + 180 + k * 73, pg.width() - 50, 62)
+        return QRectF(pg.left() + 38, pg.top() + 178 + k * 76, pg.width() - 50, 62)
 
     def card_rect(self, i):
         return QRectF(48 + i * 216, 292, 200, 196)
@@ -516,7 +520,7 @@ class LaunchView(QWidget):
     def items(self) -> list[Item]:
         out = []
         if self.view == "connecting":
-            return [Item(("btn", "cancel"), QRectF(W / 2 - 90, 560, 180, 52), "nav")]
+            return [Item(("btn", "cancel"), QRectF(W / 2 - 90, 574, 180, 52), "nav")]
         if self.view == "lobby":
             for k, row in enumerate(self.lobby_rows()):
                 if not row.locked:
@@ -670,7 +674,15 @@ class LaunchView(QWidget):
                 if key in (K.Key_Up, K.Key_Down):
                     self.move("up" if key == K.Key_Up else "down")
             elif key == K.Key_Backspace:
-                row.text = row.text[:-1]
+                mods = e.modifiers()
+                if mods & Qt.KeyboardModifier.ControlModifier:          # Command (macOS) or Ctrl + Backspace: all of it
+                    row.text = ""
+                elif mods & Qt.KeyboardModifier.AltModifier:            # Option / Alt + Backspace: the last word
+                    row.text = row.text.rstrip()
+                    cut = max(row.text.rfind(c) for c in " @/:.-") + 1
+                    row.text = row.text[:cut]
+                else:
+                    row.text = row.text[:-1]
                 self.edited(row)
             elif e.matches(QKeySequence.StandardKey.Paste):
                 clip = QGuiApplication.clipboard().text().strip().splitlines()
@@ -793,7 +805,10 @@ class LaunchView(QWidget):
     def copy_invite(self):
         if not self.lobby:
             return
-        text = self.lan_text.split(" or ")[0] if self.lan_text else net.invite(self.lobby["code"], self.server_addr)
+        if self.lan_room:
+            text = self.lan_text.split(" or ")[0] if self.lan_text else net.show_server(self.server_addr)
+        else:
+            text = net.invite(self.lobby["code"], self.server_addr)
         QGuiApplication.clipboard().setText(text)
         self.copied_at = self.now()
 
@@ -973,6 +988,7 @@ class LaunchView(QWidget):
                 return
             addrs = net.lan_addresses()
             self.lan_text = " or ".join(addrs[:2]) if addrs else "this machine's address"
+            self.lan_room = True
             self.server_addr = ("127.0.0.1", port)
             self.connect_lobby(first, probe=False, field="where")
             return
@@ -980,7 +996,7 @@ class LaunchView(QWidget):
         if addr is None:
             self.focus = ("row", "server")
             return
-        self.lan_text = ""
+        self.lan_text, self.lan_room = "", False
         self.server_addr = addr
         first["code"] = self.prefs.get("room", "")
         self.connect_lobby(first, probe=True, field="server")
@@ -996,7 +1012,7 @@ class LaunchView(QWidget):
             self.notes["join"] = (str(err), look.STAMP)
             self.focus = ("row", "join")
             return
-        self.lan_text = ""
+        self.lan_text, self.lan_room = "", kind == "lan"
         self.server_addr = addr
         first = {"t": "join", "code": code, **self.identity()}
         field = "server" if kind == "room" and "@" not in self.join_row.text else "join"
@@ -1071,7 +1087,7 @@ class LaunchView(QWidget):
             self.view = "lobby"
             if first:
                 self._lobby_rows = None
-                if msg["you"] == 0 and not self.lan_text:
+                if msg["you"] == 0 and not self.lan_room:
                     self.prefs["room"] = msg["code"]
                     self._save_prefs()
                 if self.link:
@@ -1222,13 +1238,13 @@ class LaunchView(QWidget):
                 self.editing.key if self.editing else None, self.caret_on if self.editing else None, rows,
                 tuple(sorted((k, v[0]) for k, v in self.notes.items())), lobby, lrows, self.lobby_note,
                 self.now() - self.copied_at < 1.6, self.probe is not None, self.play_enabled, self.no_rom, self.note,
-                self.hero is None, self.logo is None, self.lan_text, self.server_addr, self.pad.connected())
+                self.hero is None, self.logo is None, self.lan_text, self.lan_room, self.server_addr, self.pad.connected())
 
     def paint(self, p: QPainter):
         """A frame is one copy of a finished picture (the backdrop and everything still, rebuilt only when one of
         them changes) plus the few things that move: sparks behind the panels, the title's light, the dots."""
         p.setRenderHints(self.HINTS)
-        t = self.now()
+        t, self.frame_t = (self.frame_t if self.frame_t is not None else self.now()), None   # the time dirty() used
         dpr = p.device().devicePixelRatioF() or 1.0
         dim = 0.75 if self.view == "lobby" else 1.0
         bg = self.backdrop.key(self.hero, t, dim, dpr)
@@ -1436,7 +1452,7 @@ class LaunchView(QWidget):
         y = pg.top() + 16
         for k, v in lines:
             look.draw_text(p, k, look.typed(11, True, kern=2), dim, QRectF(x, y, 160, 16))
-            look.draw_text(p, v, look.typed(16, True), ink, QRectF(x, y + 14, 170, 22))
+            look.draw_text(p, v, look.fitted(v, lambda z: look.typed(z, True), 16, 148), ink, QRectF(x, y + 14, 150, 22))
             y += 38
         self.paint_photo(p, t, "all" if self.hero is not None else "frame")
         stamp = {"solo": "TOP SECRET", "host": "EYES ONLY", "join": "CLASSIFIED"}[self.mode]
@@ -1460,12 +1476,11 @@ class LaunchView(QWidget):
             p.drawLine(QPointF(value_r.left(), line_y), QPointF(value_r.right(), line_y))
             if row.text or editing:
                 shown = row.text + ("▌" if editing and self.caret_on else "")
-                size = 18
-                while size > 12 and look.text_width(row.text + "▌", look.typed(size, True)) > value_r.width():
-                    size -= 1                                   # a long address or invite: smaller type, not cut off
-                look.draw_text(p, shown, look.typed(size, True), ink, value_r)
+                # a long address or invite: smaller type, not cut off
+                look.draw_text(p, shown, look.fitted(row.text + "▌", lambda z: look.typed(z, True), 18, value_r.width(), 12), ink, value_r)
             else:
-                look.draw_text(p, row.placeholder, look.typed(18, True), look.alpha(dim, 0.75), value_r)
+                look.draw_text(p, row.placeholder, look.fitted(row.placeholder, lambda z: look.typed(z, True), 18, value_r.width(), 12),
+                               look.alpha(dim, 0.75), value_r)
             if row is self.server_row:
                 self.paint_check_button(p)
         else:
@@ -1629,7 +1644,7 @@ class LaunchView(QWidget):
         coop = bool(lob["config"].get("coop"))
         tb = self.title_small
         tb.paint_still(p, 48, 30 + (60 - tb.height) / 2)
-        if self.lan_text:
+        if self.lan_room:
             where = "LOCAL NETWORK ROOM  ·  YOUR LAUNCHER IS THE SERVER" if host else "LOCAL NETWORK ROOM"
         else:
             where = "ONLINE ROOM  ·  " + net.show_server(self.server_addr).upper()
@@ -1691,7 +1706,7 @@ class LaunchView(QWidget):
         p.setPen(QPen(look.MANILA_EDGE, 1))
         p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
         x = r.left() + 22
-        if self.lan_text:
+        if self.lan_room:
             head = "JOIN WITH THIS ADDRESS" if host else "THE HOST'S ADDRESS"
             big = self.lan_text.split(" or ")[0] if host else net.show_server(self.server_addr)
             sub = ("or " + self.lan_text.split(" or ")[1]) if host and " or " in self.lan_text else "Join a Game, then this address"
@@ -1825,13 +1840,16 @@ def fake_lobby(view: LaunchView, want: str):
     """A room as the server would describe it, for rendering the lobby screens."""
     view.server_addr = ("myserver.fly.dev", 2360) if want == "lobby-server" else net.DEFAULT_SERVER
     view.lan_text = "192.168.1.20 or 10.0.0.5" if want == "lobby-lan" else ""
+    view.lan_room = want in ("lobby-lan", "lobby-lan-guest")
+    if want == "lobby-lan-guest":
+        view.server_addr = ("192.168.1.20", 2360)
     coop = want == "lobby-coop"
-    view.mode = "join" if want == "lobby-guest" else "host"
+    view.mode = "join" if want in ("lobby-guest", "lobby-lan-guest") else "host"
     players = [{"name": "the maintainer", "char": 0, "handicap": 5, "ping": 12},
                {"name": "Sam", "char": 10, "handicap": 7, "ping": 48},
                {"name": "Alex", "char": -1, "handicap": 5, "ping": 141}][:2 if coop else 3]
     cfg = dict(ge7server.DEFAULT_CONFIG, coop=1 if coop else 0, mission=36 if coop else 33)
-    view.lobby_message({"t": "lobby", "code": "K7QM4X", "you": 1 if want == "lobby-guest" else 0, "state": "lobby",
+    view.lobby_message({"t": "lobby", "code": "K7QM4X", "you": 1 if want in ("lobby-guest", "lobby-lan-guest") else 0, "state": "lobby",
                         "result": None, "players": players, "config": cfg})
 
 

@@ -11,6 +11,7 @@ key art (the launcher's art/hero.jpg): then the same square the window icon uses
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,7 @@ def main():
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
                     "--name", NAME, "--icon", str(icon), "--contents-directory", "launcher-files",
                     "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server",
+                    "--add-data", f"{HERE / 'fonts'}{os.pathsep}fonts",
                     "--exclude-module", "tkinter", "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
                     "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work),
                     str(HERE / "ge007_launcher.py")], check=True)
@@ -98,6 +100,7 @@ def build_mac(out: Path, work: Path, image: Path | None):
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
                     "--name", NAME, "--icon", str(icns), "--osx-bundle-identifier", "io.github.joshspeakman.ge007launcher",
                     "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server",
+                    "--add-data", f"{HERE / 'fonts'}{os.pathsep}fonts",
                     "--exclude-module", "tkinter", "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
                     "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work),
                     str(HERE / "ge007_launcher.py")], check=True)

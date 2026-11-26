@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import random
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QLinearGradient, QPainter,
@@ -54,57 +55,68 @@ def mix(a: QColor, b: QColor, t: float) -> QColor:
 # ---------------------------------------------------------------------------------------------- faces
 
 _families: dict[str, str] = {}
+FONTS = Path(__file__).resolve().parent / "fonts"      # OFL faces shipped with the launcher (fonts/README.md)
+
+
+def load_fonts():
+    """Load the bundled faces, so every system measures and draws the same text. Once, after QApplication."""
+    if _families.get("loaded"):
+        return
+    for f in sorted(FONTS.glob("*.ttf")) if FONTS.is_dir() else []:
+        QFontDatabase.addApplicationFont(str(f))
+    _families["loaded"] = "yes"
 
 
 def _pick(role: str, *names: str) -> str:
     if role not in _families:
+        load_fonts()
         have = set(QFontDatabase.families())
         _families[role] = next((n for n in names if n in have), names[-1])
     return _families[role]
 
 
-def ui(size: float, weight=QFont.Weight.DemiBold, kern: float = 0.0) -> QFont:
-    """Labels, capitals spaced out: a condensed sans."""
-    f = QFont(_pick("ui", "Avenir Next Condensed", "Bahnschrift", "DejaVu Sans Condensed", "Liberation Sans Narrow",
-                    "Noto Sans", "Arial"))
-    if not IS_MAC:
-        f.setStretch(QFont.Stretch.SemiCondensed)
+def _face(role, names, size, weight, kern=0.0, italic=False):
+    f = QFont(_pick(role, *names))
     f.setWeight(weight)
+    f.setItalic(italic)
     f.setPixelSize(max(1, round(size)))
+    f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)     # the same shapes on every system
     if kern:
         f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, kern)
     return f
 
 
+CONDENSED = ("Barlow Condensed", "Avenir Next Condensed", "Bahnschrift", "DejaVu Sans Condensed", "Arial")
+
+
+def ui(size: float, weight=QFont.Weight.DemiBold, kern: float = 0.0) -> QFont:
+    """Labels, capitals spaced out: a condensed sans."""
+    return _face("ui", CONDENSED, size * 1.06, weight, kern)
+
+
 def body(size: float, bold: bool = False, italic: bool = False) -> QFont:
-    f = QFont(_pick("body", "Avenir Next", "Segoe UI", "DejaVu Sans", "Noto Sans", "Arial"))
-    f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
-    f.setItalic(italic)
-    f.setPixelSize(max(1, round(size)))
-    return f
+    return _face("body", ("Barlow", "Avenir Next", "Segoe UI", "DejaVu Sans", "Arial"), size * 1.04,
+                 QFont.Weight.DemiBold if bold else QFont.Weight.Normal, italic=italic)
 
 
 def heavy(size: float, kern: float = 0.0) -> QFont:
     """The big words (PLAY, titles): heavy and condensed, like the game's own menu type."""
-    f = QFont(_pick("heavy", "Futura", "Bahnschrift", "DejaVu Sans Condensed", "Arial Black", "Arial"))
-    f.setStretch(QFont.Stretch.Condensed)
-    f.setWeight(QFont.Weight.ExtraBold if IS_MAC else QFont.Weight.Bold)
-    f.setPixelSize(max(1, round(size)))
-    if kern:
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, kern)
-    return f
+    return _face("heavy", CONDENSED, size * 1.08, QFont.Weight.ExtraBold, kern)
 
 
 def typed(size: float, bold: bool = False, kern: float = 0.0) -> QFont:
     """The file folder's typewriter."""
-    f = QFont(_pick("typed", "American Typewriter", "Courier New", "Liberation Mono", "DejaVu Sans Mono", "Courier"))
-    if IS_MAC:
-        f.setStretch(QFont.Stretch.SemiCondensed)
-    f.setWeight(QFont.Weight.Bold if bold else QFont.Weight.Normal)
-    f.setPixelSize(max(1, round(size)))
-    if kern:
-        f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, kern)
-    return f
+    return _face("typed", ("Courier Prime", "American Typewriter", "Courier New", "Liberation Mono", "Courier"),
+                 size * 0.96, QFont.Weight.Bold if bold else QFont.Weight.Normal, kern)
+
+
+def fitted(text: str, make, size: float, width: float, smallest: float = 11) -> QFont:
+    """make(size) at `size`, or smaller until `text` fits `width` (never below `smallest`)."""
+    font = make(size)
+    while size > smallest and text_width(text, font) > width:
+        size -= 0.5
+        font = make(size)
+    return font
 
 
 def serif_caps(size: float, kern: float = 0.0) -> QFont:
