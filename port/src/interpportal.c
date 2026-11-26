@@ -299,6 +299,32 @@ static void ip_snapshot_objs(IpSnap *s)
     }
 }
 
+/* FORK-N8: the network own-screen view (port/src/netplay.c) runs every player's pass in one frame and keeps only
+ * this PC's player's drawing (lv.c drops the other passes' display list). When the frame is sent, g_CurrentPlayer
+ * and the on-screen prop list belong to whichever pass ran last, which is often another player's, so D954 (props
+ * follow the in-between camera) and D955 (object motion) stayed off in a network match and turn softening stayed
+ * at 1.5 there. The viewer's own pass end (netplayPassEnd) stages its camera and on-screen objects here, read-only
+ * (nothing the game computes is touched), and the send hook below takes the staged copy. The model matrices a
+ * staged instance points at are the viewer pass's allocations: a later hidden pass that draws the same model gets
+ * new ones, while the viewer's stay in this frame's half of the pool, which is what the display list loads. */
+static IpSnap s_stage;
+static int s_stageValid;
+extern int netplayOwnScreen(void);
+
+void interpPortalCaptureViewPass(void)
+{
+    struct player *p = g_CurrentPlayer;
+    s_stageValid = 0;
+    if (p == NULL || p->projmatrix == NULL || p->field_10E0 == NULL) {
+        return;
+    }
+    memcpy(s_stage.cam_proj, p->projmatrix, sizeof(s_stage.cam_proj));
+    memcpy(s_stage.cam_room, p->field_10E0, sizeof(s_stage.cam_room));
+    s_stage.obj_serial = 0;   /* (keeps the GE_D955_BADPTR probe to solo play) */
+    ip_snapshot_objs(&s_stage);
+    s_stageValid = 1;
+}
+
 /* D954: game thread, with the frame's graphics task. */
 static void ip_snapshot_cam(IpSnap *s, const void *dl)
 {
@@ -308,6 +334,19 @@ static void ip_snapshot_cam(IpSnap *s, const void *dl)
     s->cam_ok = 0;
     s->obj_n = 0;
     s->obj_serial = ++s_objSerial;
+    if (netplayOwnScreen()) {   /* FORK-N8: the viewer's pass, staged at its end */
+        if (!s_stageValid) {
+            return;
+        }
+        memcpy(s->cam_proj, s_stage.cam_proj, sizeof(s->cam_proj));
+        memcpy(s->cam_room, s_stage.cam_room, sizeof(s->cam_room));
+        memcpy(s->origin, s_stage.origin, sizeof(s->origin));
+        s->obj_n = s_stage.obj_n;
+        memcpy(s->obj, s_stage.obj, sizeof(s->obj[0]) * (size_t) s_stage.obj_n);
+        s->cam_ok = 1;
+        s_stageValid = 0;
+        return;
+    }
     if (p == NULL || p->projmatrix == NULL || p->field_10E0 == NULL || getPlayerCount() != 1) {
         return;
     }

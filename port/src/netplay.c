@@ -505,6 +505,11 @@ void netplayPassBegin(int playernum)
 
 void netplayPassEnd(void)
 {
+    /* FORK-N8: the frame smoothing's camera and object snapshot comes from the shown player's pass */
+    if (s_passPlayer >= 0 && s_passPlayer == viewSlot()) {
+        extern void interpPortalCaptureViewPass(void);
+        interpPortalCaptureViewPass();
+    }
     s_passPlayer = -1;
 }
 

@@ -78,6 +78,9 @@ typedef struct IpObjInst {
  * origin every view matrix is relative to), *serial = snapshot serial. 0 =
  * none (split-screen, menus, no snapshot). */
 int interpPortalObjInstances(const IpObjInst **out, float origin[3], unsigned *serial);
+/* FORK-N8: network own-screen view: stage this PC's player's camera and on-screen objects at the end of its
+ * pass (port/src/netplay.c netplayPassEnd); the frame's send hook uses them. */
+void interpPortalCaptureViewPass(void);
 
 #ifdef __cplusplus
 }
