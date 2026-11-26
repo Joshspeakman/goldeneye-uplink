@@ -924,8 +924,11 @@ class LaunchView(QWidget):
             QMessageBox.warning(self, "GoldenEye 007", f"That folder doesn't hold the game ({GAME_EXE}). Choose the "
                                 "folder the network play release was unpacked or installed into.")
             return
-        launcher_settings().setValue("game_folder", str(folder))
-        launcher_settings().sync()
+        try:
+            remember_folder(folder)
+        except OSError as err:
+            QMessageBox.warning(self, "GoldenEye 007", f"Couldn't remember that folder: {err}")
+            return
         args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
         env = {k: v for k, v in os.environ.items() if k != "GE007_DIR"}
         subprocess.Popen([sys.executable, *args], env=env, close_fds=True)
@@ -1926,10 +1929,26 @@ def fit_scale(screen) -> float:
     return max(0.5, min(1.0, (room.width() - 24) / W, (room.height() - 56) / H))
 
 
-def launcher_settings():
-    """Where the launcher remembers a game folder it was shown (Find Game), outside any game folder."""
-    from PySide6.QtCore import QSettings
-    return QSettings("Joshspeakman", "GoldenEye Launcher")
+def remembered_file() -> Path:
+    """Where Find Game remembers the game folder, outside any game folder: a small file in the user's config
+    folder (~/Library/Preferences, %LOCALAPPDATA%, ~/.config), written only when a folder is chosen. Reading
+    it creates nothing (unlike QSettings, which makes its registry key on Windows when read)."""
+    from PySide6.QtCore import QStandardPaths
+    base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericConfigLocation) or str(Path.home())
+    return Path(base) / "GoldenEye Launcher" / "game-folder.txt"
+
+
+def remembered_folder() -> str:
+    try:
+        return remembered_file().read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def remember_folder(folder: Path):
+    path = remembered_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(folder) + "\n", encoding="utf-8")
 
 
 def usual_places() -> list[Path]:
@@ -1950,10 +1969,7 @@ def game_root() -> Path:
     for folder in (here, *list(here.parents)[:4]):
         if (folder / GAME_EXE).exists():
             return folder
-    try:
-        saved = str(launcher_settings().value("game_folder", "") or "")
-    except Exception:
-        saved = ""
+    saved = remembered_folder()
     for folder in ([Path(saved)] if saved else []) + usual_places():
         if (folder / GAME_EXE).exists():
             return folder
