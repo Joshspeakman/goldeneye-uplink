@@ -2030,7 +2030,7 @@ static float interp_fast_turn_deg(void) {
  * kept as the large-turn backstop; this supersedes it for moderate turns.
  *
  * Default ON; GE_INTERPFALLBACK_OFF=1 disables it (pre-fix behaviour, for A/B).
- * Threshold GE_INTERPFALLBACK_DEG (default 1.5 deg PER TICK, alpha-normalised).
+ * Threshold GE_INTERPFALLBACK_DEG (alpha-normalised, PER TICK): see interp_soft_deg below (FORK-N7: now 8, was 1.5).
  *
  * Alpha-normalisation (cap-fb run 1): comparing the raw blended-vs-exact
  * offset to a fixed threshold is pacing-sensitive -- the present lands at a
@@ -2052,6 +2052,26 @@ static int interp_fallback_on(void) {
  * znear/zfar shares the row scales, so the normalised row dots are well
  * defined. 0.0 when the rows carry no lookat (degenerate / not a product).
  * Rows 0, 1: right and up; row 3: the view direction L[2] (common sign). */
+/* FORK-N7: where turn softening starts (deg per tick, alpha-normalised). 1.5 (D578) squeezed every ordinary mouse
+ * turn: a steady 4 deg/tick turn at 120 fps had each present 5.2 ms of motion off its display time on average, up
+ * to 18 ms (every present, measured with GE_PACELOG), i.e. 60 Hz motion with near-duplicate in-between frames.
+ * The tunnel holes it guarded against come from rooms entering view, which room-change-exact (D578 task 1) now
+ * presents exact on its own; a gap check over steady turns on Dam, Facility, Surface, Bunker and Train found no
+ * hole with softening from 8 (the hard limit, so only genuine flicks still go exact). GE_INTERPFALLBACK_DEG
+ * still overrides it. */
+/* Only where props follow the in-between camera too (D954, one view per frame with its camera snapshot: solo play).
+ * Split screen and the network own-screen view have no prop camera correction: there a fully blended turn would
+ * leave props and other players trailing the world by part of a tick, so those keep the D578 1.5. Set once per
+ * frame in gfx_interp_tick (s_interp_soft_frame). */
+static float s_interp_soft_frame = 1.5f;
+static float interp_soft_deg(void) {
+    static int env = -1;
+    if (env < 0) {
+        env = getenv("GE_INTERPFALLBACK_DEG") != nullptr ? 1 : 0;
+    }
+    return env ? GE_ENVF("GE_INTERPFALLBACK_DEG", 8.0f) : s_interp_soft_frame;
+}
+
 static float gfx_interp_cam_offset_deg(const float A[4][4], const float B[4][4]) {
     static const int rows[3] = { 0, 1, 3 };
     float dsum = 0.0f;
@@ -2284,7 +2304,7 @@ static void gfx_interp_matrix_body(float matrix[4][4], bool proj, bool load) {
                      * fully exact only above the hard limit (the larger of
                      * the fast-turn gate and GE_INTERPFALLBACK_HARD). The
                      * old 6 deg cliff was the real turn-exact trigger. */
-                    const float softDeg = GE_ENVF("GE_INTERPFALLBACK_DEG", 1.5f);
+                    const float softDeg = interp_soft_deg();
                     const float hardLim = fmaxf(interp_fast_turn_deg(), GE_ENVF("GE_INTERPFALLBACK_HARD", 8.0f));
                     if (tickDeg > hardLim) {
                         s_interp_fast = true;
@@ -2347,7 +2367,7 @@ static void gfx_interp_matrix_body(float matrix[4][4], bool proj, bool load) {
              * so the blended offset equals the threshold-level offset that
              * showed no holes (still moves smoothly, just less of the step);
              * only above HARD (hysteresis release at 70%) go fully exact. */
-            const float softDeg = GE_ENVF("GE_INTERPFALLBACK_DEG", 1.5f);
+            const float softDeg = interp_soft_deg();
             const float hardDeg = GE_ENVF("GE_INTERPFALLBACK_HARD", 8.0f);
             static bool s_fb_engaged = false;
             if (perTick > hardDeg) {
@@ -6523,6 +6543,18 @@ extern "C" int gfx_interp_last_exact(void) {
     return s_interp_last_exact ? 1 : 0;
 }
 
+/* The blend each pass of the last gfx_interp_tick was drawn at, after the turn softening (pre-soften, in-place and
+ * late soften) adjusted the scheduler's alphas: what the presents actually show. */
+static float s_interp_eff[GFX_INTERP_SLOTS];
+static int s_interp_eff_n = 0;
+extern "C" int gfx_interp_effective_alphas(float* out, int max) {
+    const int n = s_interp_eff_n < max ? s_interp_eff_n : max;
+    for (int i = 0; i < n; i++) {
+        out[i] = s_interp_eff[i];
+    }
+    return n;
+}
+
 extern "C" void gfx_interp_trigger_counts(unsigned* turn, unsigned* clamp, unsigned* set, unsigned* room) {
     *turn = s_interp_cnt_turn;
     *clamp = s_interp_cnt_clamp;
@@ -6608,6 +6640,10 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
     }
     s_interp_turn_max = 0.0f;
     interpPortalPassBegin(commands);   /* D955: select this frame's snapshot before the passes */
+    {   /* FORK-N7: full turn blending only with the prop camera correction available (see interp_soft_deg) */
+        int32_t pw[16], rw[16];
+        s_interp_soft_frame = (interpPortalCamMatrices(pw, rw) && s_pcam_conv >= 0 && !interp_propcam_off()) ? 8.0f : 1.5f;
+    }
     gfx_obj_frame_begin();
     int passes = 0;
     bool record = true;        /* D583: record this pass's raw matrices (the first drawn) */
@@ -6908,12 +6944,16 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
         }
     }
     {
-        const float softDeg = GE_ENVF("GE_INTERPFALLBACK_DEG", 1.5f);
+        const float softDeg = interp_soft_deg();
         s_interp_next_req = s_interp_turn_max > softDeg ? softDeg / s_interp_turn_max : 1.0f;
     }
     s_interp_hid_n = 0;
     s_interp_rooms_prev = s_interp_rooms_pass;
     s_interp_rooms_prev_valid = true;
+    for (int i = 0; i < n; i++) {
+        s_interp_eff[i] = s_interp_last_exact ? 1.0f : a[i];
+    }
+    s_interp_eff_n = n;
     return n;
 }
 

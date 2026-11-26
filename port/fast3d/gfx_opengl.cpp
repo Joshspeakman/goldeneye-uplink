@@ -1286,6 +1286,187 @@ extern "C" bool gfx_opengl_dump_bound_fbo(uint32_t width, uint32_t height, const
 static void gfx_opengl_finish_render(void) {
 }
 
+/* Picture adjustment (Video.Brightness / Contrast / Saturation): one full-screen pass over the finished back
+ * buffer just before it is shown, so the game, the overlay, screenshots and frame dumps all get it. The caller
+ * skips it at the defaults (100/100/100), so the default picture is untouched. Brightness is a gamma (it lifts or
+ * lowers the mid-tones without clipping white), contrast scales around mid grey, saturation mixes toward the
+ * luminance. No vertex data: the triangle comes from gl_VertexID. Every piece of GL state it touches is read
+ * before and put back after, because fast3d caches its own bindings. Needs GLSL 1.30 or later; otherwise it is
+ * skipped (logged once). */
+static GLuint s_adj_prog, s_adj_fbo, s_adj_tex;
+static GLint s_adj_u_tex = -1, s_adj_u_par = -1;
+static uint32_t s_adj_w, s_adj_h;
+static int s_adj_state = 0;   /* 0 not built, 1 ready, -1 unavailable */
+
+static GLuint gfx_opengl_adj_compile(GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512] = "";
+        glGetShaderInfoLog(s, sizeof(log), NULL, log);
+        sysLogPrintf(LOG_WARNING, "picture adjustment: shader compile failed: %s", log);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+static bool gfx_opengl_adj_build(void) {
+    if (gl_glsl_version < 130) {
+        sysLogPrintf(LOG_WARNING, "picture adjustment: needs GLSL 1.30, have %s; brightness/contrast/saturation off",
+                     gl_glsl_version_str);
+        return false;
+    }
+    char vs[512], fs[1024];
+    snprintf(vs, sizeof(vs),
+             "#version %s\n"
+             "out vec2 vUv;\n"
+             "void main() {\n"
+             "    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+             "    vUv = p;\n"
+             "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+             "}\n", gl_glsl_version_str);
+    snprintf(fs, sizeof(fs),
+             "#version %s\n"
+             "%s"
+             "in vec2 vUv;\n"
+             "uniform sampler2D uTex;\n"
+             "uniform vec3 uAdj;\n"
+             "out vec4 outColor;\n"
+             "void main() {\n"
+             "    vec3 c = texture(uTex, vUv).rgb;\n"
+             "    c = pow(max(c, vec3(0.0)), vec3(1.0 / uAdj.x));\n"
+             "    c = (c - 0.5) * uAdj.y + 0.5;\n"
+             "    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+             "    c = mix(vec3(l), c, uAdj.z);\n"
+             "    outColor = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+             "}\n", gl_glsl_version_str, gl_es ? "precision mediump float;\n" : "");
+    GLuint v = gfx_opengl_adj_compile(GL_VERTEX_SHADER, vs);
+    GLuint f = gfx_opengl_adj_compile(GL_FRAGMENT_SHADER, fs);
+    if (!v || !f) {
+        return false;
+    }
+    s_adj_prog = glCreateProgram();
+    glAttachShader(s_adj_prog, v);
+    glAttachShader(s_adj_prog, f);
+    if (gl_glsl_version >= 130 && !gl_es) {
+        glBindFragDataLocation(s_adj_prog, 0, "outColor");
+    }
+    glLinkProgram(s_adj_prog);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    GLint ok = 0;
+    glGetProgramiv(s_adj_prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        sysLogPrintf(LOG_WARNING, "picture adjustment: program link failed");
+        return false;
+    }
+    s_adj_u_tex = glGetUniformLocation(s_adj_prog, "uTex");
+    s_adj_u_par = glGetUniformLocation(s_adj_prog, "uAdj");
+    glGenFramebuffers(1, &s_adj_fbo);
+    glGenTextures(1, &s_adj_tex);
+    sysLogPrintf(LOG_INFO, "picture adjustment: ready (GLSL %s)", gl_glsl_version_str);
+    return true;
+}
+
+extern "C" void gfx_opengl_color_adjust(uint32_t width, uint32_t height, float brightness, float contrast,
+                                        float saturation) {
+    if (width == 0 || height == 0 || s_adj_state < 0) {
+        return;
+    }
+    if (s_adj_state == 0) {
+        s_adj_state = gfx_opengl_adj_build() ? 1 : -1;
+        if (s_adj_state < 0) {
+            return;
+        }
+    }
+    /* What we change, as it was. */
+    GLint prog = 0, active = 0, tex0 = 0, drawFb = 0, readFb = 0, readBuf = 0, vp[4], sc[4], depthMask = 0;
+    GLboolean scis = glIsEnabled(GL_SCISSOR_TEST), depth = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND),
+              cull = glIsEnabled(GL_CULL_FACE);
+    GLboolean cmask[4];
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex0);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFb);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFb);
+    glGetIntegerv(GL_READ_BUFFER, &readBuf);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    glGetIntegerv(GL_SCISSOR_BOX, sc);
+    glGetIntegerv(GL_DEPTH_WRITEMASK, &depthMask);
+    glGetBooleanv(GL_COLOR_WRITEMASK, cmask);
+    GLint maxAttr = 0;
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &maxAttr);
+    if (maxAttr > 32) {
+        maxAttr = 32;
+    }
+    GLint attrOn[32] = { 0 };
+    for (int i = 0; i < maxAttr; i++) {
+        glGetVertexAttribiv((GLuint)i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &attrOn[i]);
+        if (attrOn[i]) {
+            glDisableVertexAttribArray((GLuint)i);
+        }
+    }
+
+    /* The finished picture into our texture. */
+    glBindTexture(GL_TEXTURE_2D, s_adj_tex);
+    if (width != s_adj_w || height != s_adj_h) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindFramebuffer(GL_FRAMEBUFFER, s_adj_fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_adj_tex, 0);
+        s_adj_w = width;
+        s_adj_h = height;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glReadBuffer(GL_BACK);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_adj_fbo);
+    glBlitFramebuffer(0, 0, (GLint)width, (GLint)height, 0, 0, (GLint)width, (GLint)height, GL_COLOR_BUFFER_BIT,
+                      GL_NEAREST);
+
+    /* ... and back, adjusted. */
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glDepthMask(GL_FALSE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glUseProgram(s_adj_prog);
+    glUniform1i(s_adj_u_tex, 0);
+    glUniform3f(s_adj_u_par, brightness, contrast, saturation);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    /* Put everything back. */
+    glUseProgram((GLuint)prog);
+    for (int i = 0; i < maxAttr; i++) {
+        if (attrOn[i]) {
+            glEnableVertexAttribArray((GLuint)i);
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, (GLuint)tex0);
+    glActiveTexture((GLenum)active);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)drawFb);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)readFb);
+    glReadBuffer((GLenum)readBuf);
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glScissor(sc[0], sc[1], sc[2], sc[3]);
+    if (scis) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+    if (depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    if (cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    glDepthMask((GLboolean)depthMask);
+    glColorMask(cmask[0], cmask[1], cmask[2], cmask[3]);
+}
+
 /* D578: present queue for frame interpolation (gfx_pc.cpp). Each slot is a
  * plain RGBA8 colour FBO at window size; the default framebuffer is single-
  * sampled (MSAA lives in the game framebuffer), so a nearest blit each way is

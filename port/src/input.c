@@ -1181,6 +1181,76 @@ static double mouseSmDX = 0.0, mouseSmDY = 0.0;
 static double mouseDX = 0.0;
 static double mouseDY = 0.0;
 
+/* GE_MOUSETIMING=1 (dev probe, docs/dev/GE-ENV-PROBES.md): when the host thread drains the SDL queue (where the
+ * window's mouse messages become relative motion) against when the scheduler thread reads the mouse for a game
+ * tick. Every 600 reads: how many host drains fell between consecutive reads, and the gaps. */
+static SDL_atomic_t s_mtPumps;
+static Uint64 s_mtPumpLast, s_mtPumpGapMax, s_mtPumpGapSum;
+static unsigned s_mtPumpGapN;
+static int mtOn(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("GE_MOUSETIMING") != NULL;
+    return on;
+}
+/* Mouse motion reaches SDL's relative state only when the host thread drains the window's messages (every ~2 ms),
+ * so a read on the scheduler thread holds the motion up to the last drain before it, not up to the read itself.
+ * The D194(b) look-speed normalisation therefore measures each read's window between those drains (s_mouseWinDt,
+ * seconds), not between the reads: per-tick turn then follows the hand's speed without the drain/read beat. */
+static SDL_SpinLock s_pumpLock;
+static Uint64 s_pumpLastT;          /* perf counter of the last host drain */
+static Uint64 s_mouseWinPrevT;      /* drain time the previous read's motion ended at */
+static double s_mouseWinDt = 0.0;   /* this read's window; consumed by inputComputePad's look scaling */
+void inputNoteHostPump(void)
+{
+    Uint64 now = SDL_GetPerformanceCounter();
+    SDL_AtomicLock(&s_pumpLock);
+    s_pumpLastT = now;
+    SDL_AtomicUnlock(&s_pumpLock);
+    if (!mtOn()) return;
+    if (s_mtPumpLast) {
+        Uint64 g = now - s_mtPumpLast;
+        s_mtPumpGapSum += g;
+        s_mtPumpGapN++;
+        if (g > s_mtPumpGapMax) s_mtPumpGapMax = g;
+    }
+    s_mtPumpLast = now;
+    SDL_AtomicAdd(&s_mtPumps, 1);
+}
+static void mtNotePoll(void)
+{
+    static Uint64 last, gapMin = ~0ull, gapMax, gapSum;
+    static unsigned n, hist[5];
+    static int prevPumps;
+    if (!mtOn()) return;
+    Uint64 now = SDL_GetPerformanceCounter();
+    int p = SDL_AtomicGet(&s_mtPumps);
+    if (last) {
+        Uint64 g = now - last;
+        gapSum += g;
+        if (g < gapMin) gapMin = g;
+        if (g > gapMax) gapMax = g;
+        int k = p - prevPumps;
+        hist[k < 0 ? 0 : (k > 4 ? 4 : k)]++;
+        n++;
+    }
+    last = now;
+    prevPumps = p;
+    if (n == 600) {
+        double f = (double) SDL_GetPerformanceFrequency() / 1000.0;
+        sysLogPrintf(LOG_NOTE, "MOUSETIMING reads: gap mean %.2f min %.2f max %.2f ms | host drains between reads: "
+                     "0:%u 1:%u 2:%u 3:%u 4+:%u | drain gap mean %.2f max %.2f ms",
+                     gapSum / f / n, gapMin / f, gapMax / f, hist[0], hist[1], hist[2], hist[3], hist[4],
+                     s_mtPumpGapN ? s_mtPumpGapSum / f / s_mtPumpGapN : 0.0, s_mtPumpGapMax / f);
+        n = 0;
+        gapSum = gapMax = 0;
+        gapMin = ~0ull;
+        memset(hist, 0, sizeof(hist));
+        s_mtPumpGapSum = s_mtPumpGapMax = 0;
+        s_mtPumpGapN = 0;
+    }
+}
+
 /* Mouse-wheel -> weapon cycle (D223): directional, like a normal PC shooter.
  * The port forces CONTROLLER_CONFIG_HONEY (bondview.c:1484), so GE's default
  * scheme applies (bondview2.c:5177-5179): invButtons = A_BUTTON,
@@ -1856,6 +1926,7 @@ void inputRequestRescan(void)
 void inputUpdate(void)
 {
     if (SDL_AtomicSet(&s_rescanReq, 0)) inputRescanPads();   /* D450 */
+    mtNotePoll();
     SDL_GameControllerUpdate();
     if (s_seatCompactOwed && !inputMpSplit()) {
         inputOpenPads();   /* DNEW-mp-1: match over -> compact the seats */
@@ -1865,11 +1936,20 @@ void inputUpdate(void)
      * (a benign racy read of a host-thread int), so the few ms between the
      * logical grab and its application do not read absolute cursor motion. */
     if (!mouseEnabled || !mouseGrabbed || s_appRelative != 1) {
+        s_mouseWinPrevT = 0;   /* the next grabbed read starts a fresh window */
+        s_mouseWinDt = 0.0;
         return;
     }
 
     int dx = 0, dy = 0;
     SDL_GetRelativeMouseState(&dx, &dy);
+    SDL_AtomicLock(&s_pumpLock);
+    const Uint64 winEnd = s_pumpLastT;
+    SDL_AtomicUnlock(&s_pumpLock);
+    if (winEnd != 0 && s_mouseWinPrevT != 0 && winEnd > s_mouseWinPrevT) {
+        s_mouseWinDt += (double)(winEnd - s_mouseWinPrevT) / (double)SDL_GetPerformanceFrequency();
+    }
+    if (winEnd != 0) s_mouseWinPrevT = winEnd;
 
     /* Raw px; per-mode sensitivity is applied in inputComputePad(). Accumulate
      * in case inputUpdate() is polled more than once between pad reads. */
@@ -2275,6 +2355,7 @@ static void inputBindingProbe(void)
                  ok ? "PASS" : "FAIL");
 }
 
+int inputEscOpensMenu(void);
 static int actHeld(const Uint8 *ks, int act)
 {
     /* Front-end mouse clicks stay fixed UI controls. Click-to-lock while
@@ -2296,7 +2377,10 @@ static int actHeld(const Uint8 *ks, int act)
         if (code > SDL_NUM_SCANCODES && code <= INPUT_BIND_MOUSE(5)) {
             if (mb & SDL_BUTTON(code - SDL_NUM_SCANCODES)) return 1;
         } else if (code > SDL_SCANCODE_UNKNOWN && code < SDL_NUM_SCANCODES &&
-                   keyDown(ks, (SDL_Scancode)code)) return 1;
+                   keyDown(ks, (SDL_Scancode)code)) {
+            if (code == SDL_SCANCODE_ESCAPE && inStage && inputEscOpensMenu()) continue;   /* the menu key while playing */
+            return 1;
+        }
     }
     return 0;
 }
@@ -2739,9 +2823,16 @@ static unsigned inputComputePadSlot(int idx, signed char *stick_x, signed char *
             double lookDtScale = 1.0;
             {
                 Uint64 now = SDL_GetPerformanceCounter();
+                /* The motion's own window (host drains, see s_mouseWinDt) when there is one; the time between
+                 * reads otherwise (scripted mouse, first read after a grab). */
+                const double winDt = s_mouseWinDt;
+                s_mouseWinDt = 0.0;
                 if (s_lastLookPollCounter != 0) {
                     double freq = (double)SDL_GetPerformanceFrequency();
-                    double dtActual = (double)(now - s_lastLookPollCounter) / freq;
+                    const double readDt = (double)(now - s_lastLookPollCounter) / freq;
+                    /* A read right after another (the game reads twice in a frame now and then) carries only the
+                     * little motion since: left unscaled, as before, or it would turn the view twice in one tick. */
+                    double dtActual = readDt < 0.004 ? 0.0 : (winDt > 0.0005 ? winDt : readDt);
                     if (dtActual > 0.0005) {   /* ignore sub-ms jitter / double polls */
                         lookDtScale = MOUSE_DT_REF / dtActual;
                         if (lookDtScale < MOUSE_DT_SCALE_MIN) lookDtScale = MOUSE_DT_SCALE_MIN;
@@ -3350,6 +3441,20 @@ int inputReleaseCapture(void)
         return 1;
     }
     return 0;
+}
+
+/* Escape opens the options menu while playing (Input.EscapeOpensMenu, default on): in a level, outside the watch
+ * and the pause / multiplayer menus. Everywhere else (front end, watch, pause) Escape stays the "back" key (D145).
+ * While this is true the Escape key does not also count as the Use/back binding, so opening or closing the menu
+ * never sends the game a B press. Called from the host thread's key handling and from the poll. */
+static int escOpensMenu = 1;
+int inputEscOpensMenu(void)
+{
+    if (!escOpensMenu) return 0;
+    if (current_menu != GE_MENU_RUN_STAGE && current_menu != GE_MENU_INVALID) return 0;
+    struct player *p = slotPlayer();
+    if (p == NULL) return 0;
+    return p->outside_watch_menu && !p->pause_state && !p->mpmenuon;
 }
 
 /* F10 options overlay: while it owns controller 0 the inputComputePad poll
@@ -4408,6 +4513,7 @@ PD_CONSTRUCTOR static void inputConfigInit(void)
     configRegisterInt("Input.AimRange",       &aimRange,       0, 1);   /* D338 PC / N64 */
     configRegisterInt("Input.AimAbsolute", &aimAbsolute, 0, 1);  /* D194 */
     configRegisterInt("Input.MouseDirectLook", &mouseDirectLook, 0, 1);  /* WI-1 */
+    configRegisterInt("Input.EscapeOpensMenu", &escOpensMenu, 0, 1);
     /* D194: renamed Input.GepdSens -> Input.AimModeSens (community name for
      * the RMB aim mode; "GEPD" is internal provenance jargon). The old key
      * stays registered against the same variable as a deprecated alias --

@@ -264,6 +264,11 @@ static struct Row rows[] = {
     SEP(V3),
     { .key="Video.TextureFilter", .label="Texture filter", .kind=ROW_ENUM, .step=1, .names=kTexFilter },
     { .key="Video.Anisotropy", .label="Anisotropic filtering", .kind=ROW_SLIDER, .step=1, .unit="x" },
+    /* Picture adjustment (video.c videoPreSwapCapture -> gfx_opengl_color_adjust); display only, saved in the ini. */
+    SEP(VPic),
+    { .key="Video.Brightness", .label="Brightness", .kind=ROW_SLIDER, .step=5, .unit="%" },
+    { .key="Video.Contrast", .label="Contrast", .kind=ROW_SLIDER, .step=5, .unit="%" },
+    { .key="Video.Saturation", .label="Saturation", .kind=ROW_SLIDER, .step=5, .unit="%" },
     SEP(V4),
     { .key="Video.SafeAreaCrop", .label="Crop overscan", .kind=ROW_TOGGLE, .step=1, .names=kOnOff },
     /* 1.0x..8.0x the authored distance (ini 100..800 %; 2.5x default).
@@ -2103,6 +2108,9 @@ static const struct { const char *key; double def; } kResetDefaults[] = {
     { "Video.MSAA",                 2 },   /* = 2 */
     { "Video.TextureFilter",        1 },   /* = 1 (bilinear) */
     { "Video.Anisotropy",           4 },   /* = 4 */
+    { "Video.Brightness",         100 },   /* = 100 (unchanged picture) */
+    { "Video.Contrast",           100 },
+    { "Video.Saturation",         100 },
     { "Video.FovScale",            100 },  /* = 100 */
     { "Video.NativeWidescreen",      1 },  /* = 1 */
     { "Video.WidescreenAuto",        1 },  /* = 1 */

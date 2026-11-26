@@ -55,6 +55,8 @@ void inputApplyMouseRequests(void);
  * (frees it; returns 1 if it consumed the key). */
 void inputNotifyClick(void);
 int  inputReleaseCapture(void);
+/* Escape opens the options menu while playing (a level, outside the watch); elsewhere it stays "back". */
+int  inputEscOpensMenu(void);
 
 /* F10 options overlay: force the OS cursor free + visible while the overlay
  * owns the mouse. Safe to call every poll. */

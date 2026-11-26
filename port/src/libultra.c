@@ -1707,6 +1707,47 @@ static void portRenderGfxTaskInterp(Gfx *dl, uint64_t viUs, int hz)
         s_ipWhy[slot] = gfx_interp_last_exact() ? 1 : why[j];
     }
     s_qLen += filled;
+    {
+        /* GE_PACELOG (dev probe, docs/dev/GE-ENV-PROBES.md): how far each present's picture is from where the game
+         * was at that present's due time, minus a constant delay. Smooth motion keeps this offset constant from
+         * present to present; every change shows as a jerk of that many ms of motion. "intended" uses the
+         * scheduler's alphas, "shown" the ones the renderer drew after turn softening. Summary every 600 ticks. */
+        static int pl = -1;
+        if (pl < 0) pl = getenv("GE_PACELOG") != NULL;
+        if (pl && filled > 0 && S > s_ipPrevS) {
+            extern int gfx_interp_effective_alphas(float *out, int max);
+            static double prevD[2];
+            static int havePrev, ticks, cnt;
+            static double sumJump[2], maxJump[2];
+            static unsigned big[2];
+            float eff[IP_SLOTS];
+            const int ne = gfx_interp_effective_alphas(eff, IP_SLOTS);
+            for (int j = 0; j < filled; j++) {
+                const double aj[2] = { (double)alphas[j], (double)(j < ne ? eff[j] : alphas[j]) };
+                for (int k = 0; k < 2; k++) {
+                    const double shown = (double)s_ipPrevS + aj[k] * (double)(S - s_ipPrevS);
+                    const double d = (double)times[j] - shown;
+                    if (havePrev) {
+                        const double jump = fabs(d - prevD[k]) / 1000.0;
+                        sumJump[k] += jump;
+                        if (jump > maxJump[k]) maxJump[k] = jump;
+                        if (jump > 2.0) big[k]++;
+                    }
+                    prevD[k] = d;
+                }
+                if (havePrev) cnt++;
+                havePrev = 1;
+            }
+            if (++ticks == 600 && cnt > 0) {
+                sysLogPrintf(LOG_NOTE, "PACELOG %d presents: picture-vs-due-time jump per present: intended mean %.2f max %.2f ms "
+                             "(>2 ms: %u) | shown mean %.2f max %.2f ms (>2 ms: %u)", cnt,
+                             sumJump[0] / cnt, maxJump[0], big[0], sumJump[1] / cnt, maxJump[1], big[1]);
+                ticks = cnt = 0;
+                sumJump[0] = sumJump[1] = maxJump[0] = maxJump[1] = 0.0;
+                big[0] = big[1] = 0;
+            }
+        }
+    }
     unsigned tkB = 0, tkT = 0, tkX = 0, tkM = 0, tkD = 0, tkU = 0;
     gfx_tick_counts(&tkB, &tkT, &tkX, &tkM, &tkD, &tkU);
     if (filled > 0) {

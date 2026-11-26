@@ -51,6 +51,13 @@ void videoInterpPresent(int slot);
  * loop from main(). Exits the process on QUIT/ESC/close. */
 void videoPumpEvents(void);
 
+/* F10 / Escape: handled on the host thread (videoHotkey). The render thread's event drain posts the ones it
+ * dequeues with videoPostHotkey. */
+#define VIDEO_HOTKEY_ESC 1
+#define VIDEO_HOTKEY_F10 2
+void videoHotkey(int key);
+void videoPostHotkey(int key);
+
 /* D344: orderly quit. Any thread may request it; the render thread parks at
  * the next frame boundary (glFinish + context released) and the host thread
  * then exits. Never call exit() directly for a normal quit: the render thread

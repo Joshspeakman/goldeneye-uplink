@@ -14,6 +14,9 @@
 #endif
 
 extern "C" void videoRequestQuit(const char *why);   // port/src/video.c (D344)
+extern "C" void videoPostHotkey(int key);           // port/src/video.c: F10 / Escape go to the host thread
+#define VIDEO_HOTKEY_ESC 1                          // same values as port/include/video.h
+#define VIDEO_HOTKEY_F10 2
 extern "C" void inputRequestRescan(void);   // port/src/input.c (D450)
 
 static SDL_Window* wnd;
@@ -456,9 +459,12 @@ static void gfx_sdl_handle_events(void) {
                     // WI-1: this render-thread pump and port/src/video.c's
                     // host-thread pump both drain the same SDL queue, so either
                     // one can be the loop that dequeues a given ESC keydown.
-                    // Handle it here too or click-to-lock's ESC-to-free races
-                    // (and usually loses to this loop, which runs every frame).
-                    inputReleaseCapture();
+                    // Hand it to the host thread, which decides: back out of
+                    // the options menu, open it while playing, or free the cursor.
+                    videoPostHotkey(VIDEO_HOTKEY_ESC);
+                } else if (event.key.keysym.sym == SDLK_F10 && !event.key.repeat) {
+                    // Same queue: an F10 dequeued here used to be lost.
+                    videoPostHotkey(VIDEO_HOTKEY_F10);
                 }
                 break;
             case SDL_MOUSEBUTTONDOWN:

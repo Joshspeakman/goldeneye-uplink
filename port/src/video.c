@@ -77,6 +77,11 @@ static int cfgLodDistance         = 200; /* % of authored geometry LOD distance;
 static int cfgLodDistanceAutoFov  = 0; /* legacy ini option, no longer exposed in the menu */
 static int cfgAniso         = 4;   /* D212: anisotropic filtering samples; 4 = the value fast3d already applied (no visual delta at default) */
 static int cfgSafeAreaCrop  = 1;   /* crop the N64 TV-overscan safe-area margin (visible as black top/bottom bars on PC) instead of showing it; on by default */
+/* Picture adjustment, % (100 = unchanged; videoPreSwapCapture -> gfx_opengl_color_adjust). Display only: nothing
+ * the game computes depends on them, so network play does not carry them. */
+static int cfgBrightness    = 100;
+static int cfgContrast      = 100;
+static int cfgSaturation    = 100;
 static int cfgAspectMode    = 0;   /* D447: 0 = Window (fill the window), 1 = Original (pillar/letterbox to the console aspect: 4:3, or 16:9 while the game's Ratio option is 16:9). D508: 2 = 16:9, 3 = 21:9 (forced) */
 static int cfgFullscreen    = 0;   /* 0 = windowed, 1 = borderless fullscreen   */
 static int cfgFullscreenMode = 0;  /* D511: fullscreen flavour, 0 = borderless desktop, 1 = exclusive */
@@ -636,6 +641,9 @@ PD_CONSTRUCTOR static void videoConfigInit(void)
     configRegisterInt("Video.LodDistanceAutoFov", &cfgLodDistanceAutoFov, 0, 1);
     configRegisterInt("Video.Anisotropy", &cfgAniso, 1, 16);
     configRegisterInt("Video.SafeAreaCrop", &cfgSafeAreaCrop, 0, 1);
+    configRegisterInt("Video.Brightness", &cfgBrightness, 50, 200);
+    configRegisterInt("Video.Contrast", &cfgContrast, 50, 150);
+    configRegisterInt("Video.Saturation", &cfgSaturation, 0, 200);
     configRegisterInt("Video.AspectMode", &cfgAspectMode, 0, 3);   /* D447; D508 forced ratios 2..3 */
     configRegisterInt("Video.Fullscreen",    &cfgFullscreen, 0, 1);
     configRegisterInt("Video.FullscreenMode", &cfgFullscreenMode, 0, 1);   /* D511: 0 borderless, 1 exclusive */
@@ -1494,6 +1502,33 @@ void videoStartFrame(void)
  * requires this main-thread pump, so fast3d's render-thread event handler is
  * disabled there; on other platforms it remains as a backstop.
  */
+/* F10 and Escape, on the host thread. F10: the options overlay (the one PC options UI). Escape: overlay open ->
+ * back out of a page, then close; playing (a level, outside the watch) -> open the overlay (Input.EscapeOpensMenu);
+ * otherwise WI-1 frees a click-to-lock cursor and input.c reads Escape as the N64 B button (D145, menus' "back"). */
+void videoHotkey(int key)
+{
+    if (key == VIDEO_HOTKEY_F10) {
+        optionsOverlayToggle();
+    } else if (key == VIDEO_HOTKEY_ESC) {
+        if (optionsOverlayIsOpen()) {
+            optionsOverlayBack();
+        } else if (inputEscOpensMenu()) {
+            optionsOverlayToggle();
+        } else {
+            inputReleaseCapture();
+        }
+    }
+}
+
+/* The render thread also drains the SDL queue on Windows and Linux (gfx_sdl2.cpp), so it can be the one that
+ * dequeues an F10 or Escape press; it posts it here and the host thread handles it on its next pump. Before this
+ * F10 was simply lost when the render thread got it, and Escape only freed the cursor. */
+static SDL_atomic_t s_hotkeyPosted[3];
+void videoPostHotkey(int key)
+{
+    if (key > 0 && key < 3) SDL_AtomicAdd(&s_hotkeyPosted[key], 1);
+}
+
 void videoPumpEvents(void)
 {
     {   /* D578: keep the display refresh rate current (window moved, mode change) */
@@ -1509,6 +1544,35 @@ void videoPumpEvents(void)
     videoDrainWindowRequests();
     inputApplyMouseRequests();   /* D287: mouse mode/cursor, same rule */
     videoHostExitIfRequested();  /* D344: quit posted last pump or by another thread */
+    for (int k = 1; k < 3; k++) {
+        for (int n = SDL_AtomicSet(&s_hotkeyPosted[k], 0); n > 0; n--) videoHotkey(k);
+    }
+    {   /* GE_KEYSCRIPT="<ms>:ESC;<ms>:F10;..." (test probe, docs/dev/GE-ENV-PROBES.md): push real key presses into
+         * the SDL queue at those times after the first pump, so either thread's drain can take them, as with a
+         * real keyboard. */
+        static const char *ks = (const char *)-1;
+        static Uint64 t0;
+        static int pos;
+        if (ks == (const char *)-1) { ks = getenv("GE_KEYSCRIPT"); t0 = SDL_GetTicks64(); pos = 0; }
+        while (ks && ks[pos]) {
+            long ms = 0; char name[8] = ""; int used = 0;
+            if (sscanf(ks + pos, "%ld:%7[A-Za-z0-9]%n", &ms, name, &used) != 2) { ks = NULL; break; }
+            if ((Uint64)ms > SDL_GetTicks64() - t0) break;
+            SDL_Event e;
+            SDL_zero(e);
+            e.type = SDL_KEYDOWN;
+            e.key.state = SDL_PRESSED;
+            e.key.keysym.sym = !SDL_strcasecmp(name, "F10") ? SDLK_F10 : SDLK_ESCAPE;
+            e.key.keysym.scancode = !SDL_strcasecmp(name, "F10") ? SDL_SCANCODE_F10 : SDL_SCANCODE_ESCAPE;
+            SDL_PushEvent(&e);
+            e.type = SDL_KEYUP;
+            e.key.state = SDL_RELEASED;
+            SDL_PushEvent(&e);
+            sysLogPrintf(LOG_NOTE, "GE_KEYSCRIPT: %s at %ld ms", name, ms);
+            pos += used;
+            while (ks[pos] == ';' || ks[pos] == ' ') pos++;
+        }
+    }
 
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
@@ -1535,18 +1599,9 @@ void videoPumpEvents(void)
             } else if (ev.key.keysym.sym == SDLK_F12 && !ev.key.repeat) {
                 screenshotReq = 1;
             } else if (ev.key.keysym.sym == SDLK_F10 && !ev.key.repeat) {
-                /* F10: port-layer options overlay (the one PC options UI). */
-                optionsOverlayToggle();
+                videoHotkey(VIDEO_HOTKEY_F10);
             } else if (ev.key.keysym.sym == SDLK_ESCAPE && !ev.key.repeat) {
-                /* Overlay open: ESC backs out of a category, then closes (swallowed). Otherwise
-                 * WI-1: in click-to-lock mode ESC frees the captured cursor
-                 * (and is swallowed); else it falls through to input.c where
-                 * it feeds the N64 B button (D145). */
-                if (optionsOverlayIsOpen()) {
-                    optionsOverlayBack();
-                } else {
-                    inputReleaseCapture();
-                }
+                videoHotkey(VIDEO_HOTKEY_ESC);
             }
             break;
         case SDL_MOUSEBUTTONDOWN:
@@ -1588,6 +1643,11 @@ void videoPumpEvents(void)
     /* D550: static title bar -- the "GoldenEye 007 - NN fps" per-second
      * refresh used to live here (maintainer request 2026-10-17). */
 
+    {
+        extern void inputNoteHostPump(void);
+        inputNoteHostPump();   /* GE_MOUSETIMING probe */
+    }
+
     /* D287: apply anything the events above (click-to-lock, focus) queued. */
     inputApplyMouseRequests();
 }
@@ -1621,6 +1681,12 @@ void videoSubmitCommands(Gfx *cmds)
  * the swap is undefined on buffer-exchange drivers (Mesa/WSLg) -> black. */
 static void videoPreSwapCapture(void)
 {
+    /* Picture adjustment first, so screenshots and dumps show what the player sees. */
+    if (cfgBrightness != 100 || cfgContrast != 100 || cfgSaturation != 100) {
+        gfx_opengl_color_adjust((uint32_t)gfx_current_window_dimensions.width,
+                                (uint32_t)gfx_current_window_dimensions.height,
+                                cfgBrightness / 100.0f, cfgContrast / 100.0f, cfgSaturation / 100.0f);
+    }
     /* GE_PCDUMP="first-last" / "first-last:step" -> ./ppm/frame_NNNNNN.ppm.
      * Also honours [Debug] FrameDump in ge007.ini (env var wins). */
     const char *pcdump = configGetFrameDump();

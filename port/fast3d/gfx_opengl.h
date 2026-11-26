@@ -20,6 +20,10 @@ bool gfx_opengl_dump_bound_fbo(uint32_t width, uint32_t height, const char* path
  * buffer just before a swap. Slots are resized on demand. */
 void gfx_opengl_interp_store(int slot, uint32_t width, uint32_t height);
 void gfx_opengl_interp_show(int slot);
+
+/* Picture adjustment on the finished back buffer (brightness as a gamma, contrast and saturation as factors; 1.0 =
+ * unchanged). Call just before the swap; the caller skips it when all three are 1. */
+void gfx_opengl_color_adjust(uint32_t width, uint32_t height, float brightness, float contrast, float saturation);
 #ifdef __cplusplus
 }
 #endif
