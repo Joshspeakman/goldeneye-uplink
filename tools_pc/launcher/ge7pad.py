@@ -3,7 +3,10 @@ libSDL2-2.0.0.dylib on macOS, the system's libSDL2 on Linux). Qt 6 has no gamepa
 bundled. Without the library the launcher simply has no controller support.
 
 poll() returns what happened since the last call, as words: up, down, left, right (with key repeat),
-accept (A), back (B), play (Start), quit (View and Menu held together for a second).
+accept (A), back (B), play (Start), quit (View and Menu held together for a second). Only while the
+launcher is the window in front: poll(in_front=False) keeps the state current and returns nothing, and a
+button that was down then is ignored until it is released (a pad used in another program never reaches the
+launcher, not even when its window comes to the front mid-press).
 """
 from __future__ import annotations
 
@@ -51,6 +54,7 @@ class Pad:
         self.held = {}                   # word -> (first time, last repeat)
         self.both_since = None
         self.prev = set()
+        self.blocked = set()             # held while the launcher was behind: ignored until released
         try:
             self.sdl = _library(folder)
             if self.sdl is not None:
@@ -96,9 +100,10 @@ class Pad:
             self.active = self.sdl.SDL_Init(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) == 0
             self.held.clear()
             self.prev = set()
+            self.blocked = set()
             self.both_since = None
 
-    def poll(self) -> list[str]:
+    def poll(self, in_front: bool = True) -> list[str]:
         if not self.active:
             return []
         s = self.sdl
@@ -134,6 +139,14 @@ class Pad:
                 if btn(b):
                     down.add(word)
         now = time.monotonic()
+        if not in_front:                 # behind another window: nothing acts, and what is held now waits
+            self.blocked |= down
+            self.held.clear()
+            self.both_since = None
+            self.prev = set()
+            return []
+        self.blocked &= down             # released buttons count again
+        down = down - self.blocked
         out = []
         # the quit chord: View and Menu held together
         if "view" in down and "play" in down:
