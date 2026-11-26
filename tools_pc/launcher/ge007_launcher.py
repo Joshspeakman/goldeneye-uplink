@@ -1,31 +1,44 @@
-"""GoldenEye 007 PC port launcher (Windows, PySide6).
+"""GoldenEye 007: the launcher (PySide6; Windows, macOS, Linux).
 
-One window in front of the game: start it, change its settings before it starts (they are written into
-data/ge007.ini, the game's own settings file), and play multiplayer over a network, each player on their own PC
-with a full screen to themselves:
+One window in front of the game. Pick how to play on one of three cards, Single Player, Host a Game, Join a
+Game; the MI6 file on the right holds that card's choices (and, for network play, the match server); the
+tiles below open the game's own settings (written into data/ge007.ini, the file the game reads and its F10
+menu writes). Network play, each player on their own machine with the whole screen:
 
-* Host a Game, Online: opens a room on the match server and shows its room code.
-* Host a Game, Local Network: runs the match server inside this launcher; friends join by this PC's address.
-* Join a Game: a room code, or a host's address.
+* Host a Game, Online: a room on the match server (by default myserver.example.org, or a server of your own);
+  its room code is the invite, with the server's name after an @ when it isn't the default one.
+* Host a Game, Local Network: this launcher runs the match server itself; friends join by this machine's address.
+* Join a Game: a room code (``K7Q-M4X``, or ``K7Q-M4X @ myserver.fly.dev``), or a host's address.
 
-The lobby (who is in the room, the match options, Start) is this window; when the host starts the match every
-launcher starts its game with the match's settings and the games talk to the server (port/src/netplay.c).
+Play is never peer to peer: online every game talks to the match server, on a local network to the host's
+launcher. When the host starts, every launcher starts its game with the match's settings (port/src/netplay.c).
 
-It sits next to the game: <folder>/ge007.x86_64.exe and <folder>/data.
+It sits next to the game: <folder>/ge007.x86_64.exe (Windows), ge007.aarch64 (macOS, with "GoldenEye
+Launcher.app" in the same folder), ge007.x86_64 (Linux), and <folder>/data.
 
-Artwork: the banner shows the game's key art and logo from <folder>/art (hero.jpg, logo.png). When they are
-missing the launcher downloads them once from the LaunchBox Games Database's image host; until then, or without
-a connection, it draws its own banner. No artwork is kept in this repository or frozen into the launcher.
+Artwork: the backdrop, the cards' pictures and the file's photo come from the game's key art and logo in
+<folder>/art (hero.jpg, logo.png). When they are missing the launcher downloads them once from the LaunchBox
+Games Database's image host; until then, or without a connection, it draws every picture itself (ge7look.py).
+No artwork is kept in this repository or frozen into the launcher.
+
+For tests (every installed-launcher check drives these):
+  GE007_DIR                    the game folder to use
+  GE007_LAUNCHER_AUTO          host:lan | host:online | join:<code, code @ server, or address>
+  GE007_LAUNCHER_AUTOSTART     <players>: the host starts as soon as that many are in the room
+  GE007_LAUNCHER_GAMEENV       K=V;K=V, extra environment for the game
+  GE007_LAUNCHER_SHOT          <png>: render one screen to a file and quit (with GE007_LAUNCHER_VIEW =
+                               main | host | join | section:<name> | lobby | lobby-guest | lobby-lan |
+                               lobby-coop | lobby-server | lobby-lan-guest | connecting | host-server | join-error | keys), at GE007_LAUNCHER_TIME
+                               seconds into the animation (default 1.1)
+  GE007_LAUNCHER_NO_ART_FETCH  never download the artwork
+  GE007_LAUNCHER_SERVER        the match server for this run (as typed in the Server field)
 """
 from __future__ import annotations
 
-import hashlib
-import shutil
 import json
 import math
 import os
-import re
-import socket
+import shutil
 import subprocess
 import sys
 import threading
@@ -34,306 +47,57 @@ import urllib.request
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
-from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetricsF, QGuiApplication, QIcon, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
-from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
+from PySide6.QtGui import QAction, QColor, QImage, QRegion, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenuBar, QMessageBox, QWidget
 
 HERE = Path(__file__).resolve().parent
 for extra in (HERE, HERE.parent / "netplay"):
     if (extra / "ge7server.py").exists() and str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 import ge7server  # noqa: E402
+import ge7look as look  # noqa: E402
+import ge7net as net  # noqa: E402
+from ge7data import (AIMS, ASPECTS, CHARACTERS, CONTROLS, DIFFICULTIES, HANDICAPS, LENGTHS, MISSION_PLACE, MISSIONS,  # noqa: E402
+                     SCENARIOS, STAGES, US_ROM_SHA1, WEAPONS, Ini, Row, Section, TextRow, build_identity, nearest,
+                     sha16)
+from ge7pad import Pad  # noqa: E402
+import ge7photos  # noqa: E402
 
 IS_WIN, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
-# The game program beside the launcher (macOS: the arm64 build; the launcher app sits in the same folder).
 GAME_EXE = "ge007.x86_64.exe" if IS_WIN else ("ge007.aarch64" if IS_MAC else "ge007.x86_64")
-US_ROM_SHA1 = "abe01e4aeb033b6c0836819f549c791b26cfde83"     # GoldenEye 007 (US), the version rooms play
-# GoldenEye 007 (Nintendo 64) in the LaunchBox Games Database: the fanart background and the clear logo
 ART_SOURCE = "https://images.launchbox-app.com/"
 ART_FILES = {"hero.jpg": "7014bc12-d7bb-4d65-827f-df4dd0de5618.jpg",
              "logo.png": "f085e96a-f102-4ae1-aa32-90e34cf5c210.png"}
-ART_FACE = (0.365, 0.083, 0.656, 0.602)       # the square of the hero image used for the window icon
-ART_BANNER = (0.016, 0.055, 0.80)           # the banner's cut of the hero image: left, top, width (fractions)
-DEFAULT_RELAY = "myserver.example.org:2360"
+ART_FACE = (0.365, 0.083, 0.656, 0.602)       # the square of the hero image used for the window icon (build_launcher.py too)
 LAN_PORT = 2360
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
+DEFAULT_RELAY = net.save_server(net.DEFAULT_SERVER)
 
-GOLD = QColor.fromRgbF(0.87, 0.70, 0.32)
-GOLD_DIM = QColor.fromRgbF(0.47, 0.37, 0.16)
-TEXT = QColor.fromRgbF(0.93, 0.92, 0.88)
-DIM = QColor.fromRgbF(0.62, 0.61, 0.57)
-RED = QColor.fromRgbF(0.80, 0.16, 0.13)
-GOOD = QColor.fromRgbF(0.45, 0.78, 0.47)
-INK = QColor.fromRgbF(0.035, 0.037, 0.043)
+# the key art's parts each card and photo shows: centre (fractions), width (fraction of the art)
+CARD_ART = {"solo": ((0.505, 0.30), 0.30), "host": ((0.13, 0.58), 0.27), "join": ((0.76, 0.56), 0.24)}
+PHOTO_ART = {"solo": ((0.50, 0.27), 0.22), "host": ((0.21, 0.24), 0.17), "join": ((0.345, 0.76), 0.15)}
+MODES = [("solo", "SINGLE PLAYER", "Missions · split screen"),
+         ("host", "HOST A GAME", "Open a room"),
+         ("join", "JOIN A GAME", "Code or address")]
+TAGLINES = {"solo": "Twenty missions from Arkhangelsk to Cuba, and four-way split screen on one machine.",
+            "host": "Open a room and hand out its code. Each player on their own machine, with the whole screen.",
+            "join": "Type the room code your host gave you, or their address on your network, and step in."}
 
-STAGES = [(1, "Temple", 4), (2, "Complex", 4), (3, "Caves", 4), (4, "Library", 4), (5, "Basement", 4), (6, "Stack", 4),
-          (7, "Facility", 4), (8, "Bunker", 3), (9, "Archives", 3), (10, "Caverns", 3), (11, "Egyptian", 2)]
-SCENARIOS = [(0, "Normal", "Everyone for themselves", 2, 4),
-             (1, "You Only Live Twice", "Two lives each", 2, 4),
-             (2, "The Living Daylights", "Flag tag: hold the flag longest", 2, 4),
-             (3, "The Man With the Golden Gun", "One golden gun, one-shot kills", 2, 4),
-             (4, "Licence to Kill", "Every hit kills", 2, 4),
-             (5, "Team: 2 vs 2", "Four players", 4, 4),
-             (6, "Team: 3 vs 1", "Four players", 4, 4),
-             (7, "Team: 2 vs 1", "Three players", 3, 3)]
-LENGTHS = ["Unlimited", "5 Minutes", "10 Minutes", "20 Minutes", "First to 5 Points", "First to 10 Points",
-           "First to 20 Points"]
-WEAPONS = ["Slappers Only!", "Pistols", "Throwing Knives", "Automatics", "Power Weapons", "Sniper Rifles", "Grenades",
-           "Remote Mines", "Grenade Launchers", "Timed Mines", "Proximity Mines", "Rockets", "Lasers", "Golden Gun"]
-AIMS = ["Sight Off, Auto-Aim Off", "Sight On, Auto-Aim Off", "Sight Off, Auto-Aim On", "Sight On, Auto-Aim On"]
-ASPECTS = ["4:3", "16:10", "16:9", "21:9"]
-MISSIONS = [(33, "Dam"), (34, "Facility"), (35, "Runway"), (36, "Surface"), (9, "Bunker"), (20, "Silo"), (26, "Frigate"),
-            (43, "Surface 2"), (27, "Bunker 2"), (22, "Statue"), (24, "Archives"), (29, "Streets"), (30, "Depot"),
-            (25, "Train"), (37, "Jungle"), (23, "Control"), (39, "Caverns"), (41, "Cradle"), (28, "Aztec"),
-            (32, "Egyptian")]
-DIFFICULTIES = ["Agent", "Secret Agent", "00 Agent"]
-CHARACTERS = ["Bond", "Natalya", "Trevelyan", "Xenia", "Ourumov", "Boris", "Valentin", "Mishkin", "May Day", "Jaws",
-              "Oddjob", "Baron Samedi", "Russian Soldier", "Russian Infantry", "Scientist", "Scientist (F)",
-              "Russian Commandant", "Janus Marine", "Naval Officer", "Helicopter Pilot", "St. Petersburg Guard",
-              "Civilian (F)", "Civilian", "Civilian 2", "Civilian 3", "Siberian Guard", "Arctic Commando",
-              "Siberian Guard 2", "Siberian Special Forces", "Jungle Commando", "Janus Special Forces",
-              "Moonraker Elite", "Moonraker Elite (F)"]
-HANDICAPS = ["-10", "-8", "-6", "-4", "-2", "Normal", "+2", "+4", "+6", "+8", "+10"]
+W, H = 1120, 760
 
 
-def din(size: float) -> QFont:
-    if IS_MAC:                                  # macOS has no Bahnschrift: its closest condensed face
-        f = QFont("Avenir Next Condensed")
-        f.setWeight(QFont.Weight.DemiBold)
-    else:
-        f = QFont("Bahnschrift SemiBold Condensed")
-    f.setPixelSize(round(size))
-    return f
+class Item:
+    """Something on screen that can take focus or a click."""
+    __slots__ = ("id", "rect", "kind", "row")
 
+    def __init__(self, id, rect, kind, row=None):
+        self.id, self.rect, self.kind, self.row = id, rect, kind, row     # kind: value | text | nav
 
-def body(size: float, bold: bool = False) -> QFont:
-    if IS_MAC:
-        f = QFont("Avenir Next Condensed")
-        f.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Medium)
-    else:
-        f = QFont("Bahnschrift SemiBold SemiConden" if bold else "Bahnschrift SemiCondensed")
-    f.setPixelSize(round(size))
-    return f
-
-
-def with_alpha(c: QColor, a: float) -> QColor:
-    c = QColor(c)
-    c.setAlphaF(a)
-    return c
-
-
-def build_identity(exe: Path) -> str:
-    """What the room compares between players: the game-code identity packaging wrote beside the program
-    (tools_pc/netplay/buildid.py: the same on Windows and macOS builds of the same code), else the program's
-    own hash (installs made before that file existed)."""
-    try:
-        text = (exe.parent / "netplay-build.txt").read_text(encoding="ascii", errors="replace").strip()[:32]
-    except OSError:
-        text = ""
-    return text or sha16(exe)
-
-
-def sha16(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()[:16]
-
-
-def lan_addresses() -> list[str]:
-    found = []
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))            # no packet is sent; this only picks the outgoing interface
-        found.append(s.getsockname()[0])
-        s.close()
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if ip not in found and not ip.startswith("127."):
-                found.append(ip)
-    except OSError:
-        pass
-    return found
-
-
-# --------------------------------------------------------------------------- the game's ini
-
-class Ini:
-    """data/ge007.ini, edited in place: only the keys the launcher changes are touched."""
-
-    def __init__(self, path: Path):
-        self.path = path
-        self.lines = []
-        self.reload()
-
-    def reload(self):
-        try:
-            self.lines = self.path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            self.lines = []
-
-    def _find(self, section, key):
-        inside = False
-        last = None
-        for i, line in enumerate(self.lines):
-            s = line.strip()
-            if s.startswith("[") and s.endswith("]"):
-                inside = s[1:-1].lower() == section.lower()
-                if inside:
-                    last = i
-            elif inside:
-                if s and not s.startswith("#"):
-                    last = i
-                    if s.split("=", 1)[0].strip().lower() == key.lower():
-                        return i, last
-        return None, last
-
-    def get(self, section, key, default=""):
-        i, _ = self._find(section, key)
-        return self.lines[i].split("=", 1)[1].strip() if i is not None and "=" in self.lines[i] else default
-
-    def get_int(self, section, key, default=0):
-        try:
-            return int(float(self.get(section, key, str(default))))
-        except ValueError:
-            return default
-
-    def set(self, section, key, value):
-        i, last = self._find(section, key)
-        text = f"{key} = {value}"
-        if i is not None:
-            self.lines[i] = text
-        elif last is not None:
-            self.lines.insert(last + 1, text)
-        else:
-            self.lines += ["", f"[{section}]", text]
-
-    def save(self):
-        tmp = self.path.with_suffix(".ini.tmp")
-        tmp.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
-        os.replace(tmp, self.path)
-
-
-# --------------------------------------------------------------------------- rows
-
-class Row:
-    """A setting with a list of choices: (value, label, note)."""
-
-    def __init__(self, title, choices, index=0, activate=None, locked=False):
-        self.title, self.choices, self.activate, self.locked = title, choices, activate, locked
-        self.index = min(max(index, 0), len(choices) - 1)
-        self.text = None
-
-    @property
-    def value(self):
-        return self.choices[self.index][0]
-
-    @property
-    def label(self):
-        return self.choices[self.index][1]
-
-    @property
-    def note(self):
-        return self.choices[self.index][2]
-
-    def select(self, value):
-        for i, c in enumerate(self.choices):
-            if c[0] == value:
-                self.index = i
-                return
-
-
-class TextRow(Row):
-    """A typed value."""
-
-    def __init__(self, title, text, note, limit=24, upper=False):
-        super().__init__(title, [("", "", note)])
-        self.text, self.limit, self.upper = text, limit, upper
-
-    @property
-    def label(self):
-        return self.text
-
-
-class Section:
-    def __init__(self, title, rows=(), activate=None, summary=None):
-        self.title, self.rows, self.activate, self.summary = title, list(rows), activate, summary
-
-
-def nearest(choices, value):
-    """index of the choice whose value is closest to `value`"""
-    return min(range(len(choices)), key=lambda i: abs(choices[i][0] - value))
-
-
-# --------------------------------------------------------------------------- the lobby connection
-
-class LobbyLink:
-    """The launcher's connection to a match server: one JSON object per line each way."""
-
-    def __init__(self, owner):
-        self.owner = owner
-        self.sock = QTcpSocket(owner)
-        self.sock.setSocketOption(QAbstractSocket.SocketOption.LowDelayOption, 1)
-        self.sock.connected.connect(self._connected)
-        self.sock.readyRead.connect(self._read)
-        self.sock.disconnected.connect(lambda: self.owner.lobby_closed("The connection to the server was lost."))
-        self.sock.errorOccurred.connect(self._error)
-        self.buf = b""
-        self.first = None
-        self.open = False
-
-    def connect_to(self, host, port, first):
-        self.first = first
-        self.sock.connectToHost(host, port)
-
-    def _connected(self):
-        self.open = True
-        self.sock.write(ge7server.LOBBY_HELLO)
-        self.send(self.first)
-
-    def _error(self, _code):
-        if not self.open:
-            self.owner.lobby_closed("Couldn't reach the server: " + self.sock.errorString())
-
-    def send(self, msg):
-        if self.sock.state() == QAbstractSocket.SocketState.ConnectedState:
-            self.sock.write((json.dumps(msg, separators=(",", ":")) + "\n").encode())
-            self.sock.flush()
-
-    def _read(self):
-        self.buf += bytes(self.sock.readAll())
-        while b"\n" in self.buf:
-            line, self.buf = self.buf.split(b"\n", 1)
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if msg.get("t") == "ping":
-                self.send({"t": "pong", "id": msg.get("id")})
-            else:
-                self.owner.lobby_message(msg)
-
-    def close(self):
-        try:
-            self.sock.disconnected.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        self.send({"t": "leave"})
-        self.sock.disconnectFromHost()
-        self.sock.deleteLater()
-
-
-# --------------------------------------------------------------------------- the window
 
 class LaunchView(QWidget):
-    W, H, BANNER, TOP_Y = 780, 880, 184, 204
-
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, fixed_time: float | None = None):
         super().__init__()
         self.root = root
         self.exe = root / GAME_EXE
@@ -341,121 +105,227 @@ class LaunchView(QWidget):
         self.ini = Ini(self.data / "ge007.ini")
         self.prefs_path = self.data / "launcher.json"
         self.prefs = self._read_prefs()
+        self.fixed_time = fixed_time
+        self.t0 = time.monotonic()
+        self.frame_t = None
         self.process = None
         self.log_handle = None
-        self.focus, self.hover, self.pressed, self.open = 0, None, None, -1
-        self.editing = None                 # the TextRow being typed into
+        self.started = 0.0
+        self.focus, self.hover, self.pressed = None, None, None
+        self.editing = None
         self.caret_on = True
-        self.note = ""
-        self.view = "main"                  # main | connecting | lobby
+        self.sheet = -1                      # the settings section open over the window, or -1
+        self.guide = False                   # the controls table open over the window
+        self.view = "main"                   # main | connecting | lobby
         self.link = None
+        self.probe = None
         self.stop_server = None
-        self.lobby = None                   # the server's last lobby message
+        self.server_addr = net.DEFAULT_SERVER
+        self.lobby = None
         self.lobby_note = ""
-        self.match = None                   # the start message of the match being played
-        self.lan_text = ""
+        self.match = None
+        self.lan_text = ""                   # this machine's addresses, when it hosts on the local network
+        self.lan_room = False                # a local-network room: hosted here, or joined by the host's address
+        self.copied_at = -10.0
+        self._lobby_rows = None
+        # what the file says under a field: (row key, sentence, colour)
+        self.notes: dict[str, tuple[str, QColor]] = {}
         self.art_dir = root / "art"
         self.hero = self.logo = None
-        self.art_state = "idle"             # idle | fetching | ready (set by the download thread) | done
+        self.art_state = "idle"
         self.load_art()
         if not (self.hero and self.logo) and not os.environ.get("GE007_LAUNCHER_NO_ART_FETCH"):
             self.fetch_art()
+        self.photos = {}                     # the game's character photos, decoded from the player's game file
+        self.photo_state = "idle"
+        self.load_photos(wait=fixed_time is not None)
 
         p = self.prefs
-        self.mode_row = Row("Play", [("solo", "Single Player", "The campaign and split-screen multiplayer"),
-                                     ("host", "Host a Game", "Multiplayer over a network: open a room for friends"),
-                                     ("join", "Join a Game", "Multiplayer over a network: enter a friend's room")],
-                            {"solo": 0, "host": 1, "join": 2}.get(p.get("mode", "solo"), 0))
-        self.where_row = Row("Room", [("online", "Online", "Friends join with a room code, from anywhere"),
-                                      ("lan", "Local Network", "Friends in the same house join by this PC's address")],
+        self.mode = p.get("mode", "solo") if p.get("mode") in ("solo", "host", "join") else "solo"
+        self.where_row = Row("where", "Room", [("online", "Online", "Friends join with the room code, from anywhere"),
+                                               ("lan", "Local Network", "Friends on your network join by this machine's address")],
                              1 if p.get("where") == "lan" else 0)
-        self.join_row = TextRow("Join", p.get("join", ""), "Type the host's room code, or their address", 40)
-        self.name_row = TextRow("Your Name", p.get("name") or os.environ.get("USERNAME", "Player")[:16],
-                                "Shown to the other players", 16)
+        self.join_row = TextRow("join", "Room Code or Address", p.get("join", ""), "", 64, "K7Q-M4X")
+        default_name = os.environ.get("USERNAME") or "Player"
+        self.name_row = TextRow("name", "Your Name", (p.get("name") or default_name)[:16], "Shown to the other players", 16, "Player")
+        relay = os.environ.get("GE007_LAUNCHER_SERVER", p.get("relay", DEFAULT_RELAY))
+        try:
+            addr = net.parse_server(relay)
+        except ValueError:
+            addr = net.DEFAULT_SERVER
+        self.server_row = TextRow("server", "Match Server", "" if net.is_default(addr) else net.show_server(addr), "",
+                                  120, net.show_server(net.DEFAULT_SERVER))
         self._build_settings()
+
+        self.dpr = 2.0
+        self.backdrop = look.Backdrop(W, H)
+        self.dossier = look.Dossier()
+        self.title_big = look.Title(self.logo, 470, self.dpr)
+        self.title_small = look.Title(self.logo, 300, self.dpr)
+        self.barrel_img = look.rifling(300, 2.0)
         self.refresh_ready()
 
         self.setWindowTitle("GoldenEye 007")
-        self.setFixedSize(self.W, self.H)
+        self.setFixedSize(W, H)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setWindowIcon(self._icon())
-        self.watch = QTimer(self)
-        self.watch.setInterval(500)
+        self.watch = QTimer(self, interval=500)
         self.watch.timeout.connect(self.check_game)
-        self.blink = QTimer(self)
-        self.blink.setInterval(530)
-        self.blink.timeout.connect(self._blink)
-        self.blink.start()
+        self.frame = QTimer(self, interval=33)
+        self.frame.setTimerType(Qt.TimerType.PreciseTimer)
+        self.frame.timeout.connect(self._tick)
+        self.pad = Pad(root)
+        self.focus = ("card", self.mode)
+
+    # ------------------------------------------------------------ the clock
+    def now(self) -> float:
+        return self.fixed_time if self.fixed_time is not None else time.monotonic() - self.t0
+
+    def showEvent(self, e):
+        self.dpr = self.devicePixelRatioF()
+        if not self.frame.isActive() and self.fixed_time is None:
+            self.frame.start()
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        self.frame.stop()
+        super().hideEvent(e)
+
+    def changeEvent(self, e):
+        if e.type() == e.Type.ActivationChange:
+            self.frame.setInterval(33 if self.isActiveWindow() else 100)   # 30 fps in front (every motion here is slow), 10 behind
+        super().changeEvent(e)
+
+    def _tick(self):
+        if self.photo_state == "ready":
+            self.photo_state = "done"
+            self.load_photos()
+        if self.art_state == "ready":             # the download thread finished: show what it brought
+            self.art_state = "done"
+            self.load_art()
+            self.title_big.set_logo(self.logo)
+            self.title_small.set_logo(self.logo)
+            self.setWindowIcon(self._icon())
+        for word in self.pad.poll():
+            self.pad_word(word)
+        self.caret_on = int(self.now() * 1.9) % 2 == 0
+        self.update(self.dirty())
+
+    def dirty(self) -> QRegion:
+        """What has to be drawn again for the next frame: everything when the still picture changed (the drift
+        moved a pixel, something was chosen), else only the parts that move."""
+        t = self.frame_t = self.now()
+        dim = 0.75 if self.view == "lobby" else 1.0
+        dpr = self.devicePixelRatioF() or 1.0
+        full = QRegion(0, 0, W, H)
+        if self.view == "connecting":
+            return full
+        if (self.signature(), dpr) != getattr(self, "_still_sig", None) or \
+                self.backdrop.key(self.hero, t, dim, dpr) != getattr(self, "_base_key", None):
+            return full
+        if self.sheet >= 0 or self.guide:
+            return QRegion()                      # a sheet over the window holds still
+        region = QRegion()
+        last = getattr(self, "_last_sparks", [])
+        now = [r for r, _, _ in self.backdrop.spark_places(t, dim)]
+        for r in last + now:
+            region += QRegion(r.adjusted(-2, -2, 2, 2).toAlignedRect())
+        self._last_sparks = now
+        if self.view == "main":
+            tb = self.title_big
+            if tb.sheen_on(t):
+                x, y = self.title_pos()
+                region += QRegion(QRectF(x - 2, y - 2, tb.width + 4, tb.height + 4).toAlignedRect())
+            if look.barrel_dots_on(t):
+                region += QRegion(QRectF(40, 120, 620, 80).toAlignedRect())
+            for i in range(3):
+                r = self.card_rect(i)
+                region += QRegion(QRectF(r.center().x() - 8, r.bottom() - 24, 16, 16).toAlignedRect())
+                if self.hero is None and MODES[i][0] == self.mode:
+                    region += QRegion(QRectF(r.left(), r.top() - 6, r.width(), 130).toAlignedRect())
+            if self.hero is None:
+                region += QRegion(QRectF(self.page_rect().right() - 160, self.page_rect().top() - 6, 170, 190).toAlignedRect())
+        else:
+            tb = self.title_small
+            if tb.sheen_on(t):
+                region += QRegion(QRectF(46, 28 + (60 - tb.height) / 2, tb.width + 4, tb.height + 4).toAlignedRect())
+        region += QRegion(self.PLAY.adjusted(-18, -18, 18, 18).toAlignedRect())
+        return region
 
     # ------------------------------------------------------------ settings (data/ge007.ini)
     def _build_settings(self):
         ini = self.ini
         fs = ini.get_int("Video", "Fullscreen", 0)
         fsmode = ini.get_int("Video", "FullscreenMode", 0)
-        self.screen_row = Row("Screen", [("window", "Window", "A window of the size below"),
-                                         ("borderless", "Fullscreen", "Your display's resolution, borderless"),
-                                         ("exclusive", "Exclusive Fullscreen", "Takes over the display")],
+        self.screen_row = Row("screen", "Screen", [("window", "Window", "A window of the size below"),
+                                                   ("borderless", "Full Screen", "Your display's resolution, borderless"),
+                                                   ("exclusive", "Exclusive Full Screen", "Takes over the display")],
                               0 if not fs else (2 if fsmode else 1))
         w, h = ini.get_int("Window", "Width", 1280), ini.get_int("Window", "Height", 720)
         sizes = [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (1280, 960), (1632, 1224)]
         if (w, h) not in sizes:
             sizes.append((w, h))
-        self.size_row = Row("Window Size", [(s, f"{s[0]} × {s[1]}", "Windowed play") for s in sizes], sizes.index((w, h)))
-        self.vsync_row = Row("VSync", [(1, "On", "No tearing"), (0, "Off", "Lowest latency; may tear")],
+        self.size_row = Row("size", "Window Size", [(s, f"{s[0]} × {s[1]}", "Windowed play") for s in sizes], sizes.index((w, h)))
+        self.vsync_row = Row("vsync", "VSync", [(1, "On", "Paced to the display: no tearing"), (0, "Off", "Lowest latency; may tear")],
                              0 if ini.get_int("Video", "VSync", 1) else 1)
         caps = [(-1, "Auto", "Matches your display"), (30, "30 FPS", ""), (60, "60 FPS", "The original's rate"),
                 (90, "90 FPS", "Smoothed between game frames"), (120, "120 FPS", "Smoothed between game frames"),
                 (144, "144 FPS", "Smoothed between game frames"), (165, "165 FPS", "Smoothed between game frames"),
                 (240, "240 FPS", "Smoothed between game frames")]
         cap = ini.get_int("Video", "FpsCap", -1)
-        self.cap_row = Row("Frame Rate", caps, next((i for i, c in enumerate(caps) if c[0] == cap), 0))
+        self.cap_row = Row("cap", "Frame Rate", caps, next((i for i, c in enumerate(caps) if c[0] == cap), 0))
         aa = [(1, "Off", ""), (2, "2×", ""), (4, "4×", ""), (8, "8×", ""), (16, "16×", "")]
-        self.aa_row = Row("Anti-Aliasing", [(v, l, "Smooths edges") for v, l, _ in aa], nearest(aa, ini.get_int("Video", "MSAA", 2)))
+        self.aa_row = Row("aa", "Anti-Aliasing", [(v, lab, "Smooths edges") for v, lab, _ in aa], nearest(aa, ini.get_int("Video", "MSAA", 2)))
         fov = [(v, f"{v}%", "100% is the original view") for v in range(80, 135, 5)]
-        self.fov_row = Row("Field of View", fov, nearest(fov, ini.get_int("Video", "FovScale", 100)))
+        self.fov_row = Row("fov", "Field of View", fov, nearest(fov, ini.get_int("Video", "FovScale", 100)))
         hud = [(v, f"{v}%", "Size of the on-screen displays") for v in (75, 85, 100, 115, 130, 150)]
-        self.hud_row = Row("HUD Size", hud, nearest(hud, ini.get_int("Game", "HudScale", 100)))
+        self.hud_row = Row("hud", "HUD Size", hud, nearest(hud, ini.get_int("Game", "HudScale", 100)))
         display = Section("Display", [self.screen_row, self.size_row, self.vsync_row, self.cap_row, self.aa_row,
                                       self.fov_row, self.hud_row],
-                          summary=lambda: (self.screen_row.label if self.screen_row.value != "window" else self.size_row.label)
-                          + f" · {self.cap_row.label} · AA {self.aa_row.label}")
-
-        onoff = lambda on, a="On", b="Off": 0 if on else 1   # noqa: E731
-        self.invpad_row = Row("Invert Look", [(1, "On", "Controller: push up to look down"), (0, "Off", "Controller: push up to look up")],
+                          headline=lambda: self.screen_row.label if self.screen_row.value != "window" else self.size_row.label,
+                          summary=lambda: f"{self.cap_row.label} · AA {self.aa_row.label} · FOV {self.fov_row.label}")
+        onoff = lambda on: 0 if on else 1   # noqa: E731
+        self.invpad_row = Row("invpad", "Invert Look", [(1, "On", "Controller: push up to look down"), (0, "Off", "Controller: push up to look up")],
                               onoff(ini.get_int("Input", "PadLookInvertY", 0)))
-        self.invmouse_row = Row("Invert Mouse", [(1, "On", "Mouse: push forward to look down"), (0, "Off", "Mouse: push forward to look up")],
+        self.invmouse_row = Row("invmouse", "Invert Mouse", [(1, "On", "Mouse: push forward to look down"), (0, "Off", "Mouse: push forward to look up")],
                                 onoff(ini.get_int("Input", "MouseInvertY", 0)))
         sens = [(v, f"{v}%", "Mouse look speed") for v in range(40, 310, 10)]
-        self.msens_row = Row("Mouse Speed", sens, nearest(sens, ini.get_int("Input", "MouseSensitivity", 100)))
+        self.msens_row = Row("msens", "Mouse Speed", sens, nearest(sens, ini.get_int("Input", "MouseSensitivity", 100)))
         psens = [(v, f"{v}%", "Controller look speed") for v in range(50, 210, 10)]
-        self.psens_row = Row("Stick Speed", psens, nearest(psens, ini.get_int("Input", "PadLookSensX", 100)))
-        self.crouch_row = Row("Crouch", [(1, "Toggle", "Press to crouch, press again to stand"), (0, "Hold", "Crouch while held")],
+        self.psens_row = Row("psens", "Stick Speed", psens, nearest(psens, ini.get_int("Input", "PadLookSensX", 100)))
+        self.crouch_row = Row("crouch", "Crouch", [(1, "Toggle", "Press to crouch, press again to stand"), (0, "Hold", "Crouch while held")],
                               0 if ini.get_int("Input", "CrouchMode", 1) else 1)
-        self.scheme_row = Row("Controls", [(0, "Modern", "Two sticks, or keyboard and mouse"),
-                                           (1, "Original", "The N64's own control styles (network games use Modern)")],
+        self.scheme_row = Row("scheme", "Controls", [(0, "Modern", "Two sticks, or keyboard and mouse"),
+                                                     (1, "Original", "The N64's own control styles (network games use Modern)")],
                               1 if ini.get_int("Input", "ControlScheme", 0) else 0)
+        guide = Row("guide_keys", "Keys and Buttons", [("", "Show", "Every default control; F10 in the game rebinds them")],
+                    activate=self.open_guide)
         controls = Section("Controls", [self.invpad_row, self.invmouse_row, self.msens_row, self.psens_row, self.crouch_row,
-                                        self.scheme_row],
-                           summary=lambda: f"Invert {self.invpad_row.label} · Mouse {self.msens_row.label} · {self.scheme_row.label}")
-
+                                        self.scheme_row, guide],
+                           headline=lambda: self.scheme_row.label,
+                           summary=lambda: f"Invert {self.invpad_row.label} · Mouse {self.msens_row.label} · Stick {self.psens_row.label}")
         vol = [(v, f"{v}%", "Overall volume") for v in range(0, 110, 10)]
-        self.vol_row = Row("Volume", vol, nearest(vol, ini.get_int("Audio", "MasterVolume", 100)))
-        self.intro_row = Row("Intro", [(0, "Play", "The opening logos and gun barrel"), (1, "Skip", "Straight to the menu")],
+        self.vol_row = Row("vol", "Volume", vol, nearest(vol, ini.get_int("Audio", "MasterVolume", 100)))
+        self.intro_row = Row("intro", "Intro", [(0, "Play", "The opening logos and the gun barrel"), (1, "Skip", "Straight to the menu")],
                              1 if ini.get_int("Game", "SkipIntro", 0) else 0)
-        self.fps_row = Row("FPS Counter", [(0, "Off", ""), (1, "On", "Shown in a corner")], 1 if ini.get_int("Video", "DisplayFPS", 0) else 0)
+        self.fps_row = Row("fpsc", "FPS Counter", [(0, "Off", ""), (1, "On", "Shown in a corner")], 1 if ini.get_int("Video", "DisplayFPS", 0) else 0)
         game = Section("Game", [self.vol_row, self.intro_row, self.fps_row],
-                       summary=lambda: f"Volume {self.vol_row.label} · Intro {self.intro_row.label.lower()}")
-        files = Section("Files", [Row("Game Folder", [("", "Open in Explorer", "The game, its settings and saves")], activate=self.open_files),
-                                  Row("Last Log", [("", "Open", "What the game wrote the last time it ran")], activate=self.open_log),
-                                  TextRow("Server", self.prefs.get("relay", DEFAULT_RELAY), "The online match server (address:port)", 60)],
-                        summary=lambda: "Settings · Saves · Log")
-        self.relay_row = files.rows[2]
+                       headline=lambda: f"Volume {self.vol_row.label}",
+                       summary=lambda: f"Intro: {self.intro_row.label.lower()} · FPS counter {self.fps_row.label.lower()}")
+        files = Section("Files", [Row("folder", "Game Folder", [("", "Open", "The game, its settings and saves")], activate=self.open_files),
+                                  Row("log", "Last Log", [("", "Open", "What the game wrote the last time it ran")], activate=self.open_log),
+                                  Row("guide", "Your Own Server", [("", "Open the guide", "Run a match server of your own (tools/netplay/SERVER.md)")],
+                                      activate=self.open_server_guide)],
+                        headline=lambda: "Folder · Log",
+                        summary=lambda: "Folder, last log, your own server")
         self.sections = [display, controls, game, files]
-        self._as_read = {id(r): r.index for sec in self.sections for r in sec.rows}   # what the ini said
+        self._as_read = {id(r): r.index for sec in self.sections for r in sec.rows}
 
     def write_settings(self):
         """Write the rows the player changed into the ini; everything else in it is left as it is."""
+        if not self.exe.exists():
+            return
         ini = self.ini
         ini.reload()
         changed = lambda row: self._as_read.get(id(row)) != row.index   # noqa: E731
@@ -479,17 +349,30 @@ class LaunchView(QWidget):
         ini.save()
         self._as_read = {id(r): r.index for sec in self.sections for r in sec.rows}
 
-    # ------------------------------------------------------------ preferences
+    # ------------------------------------------------------------ preferences (data/launcher.json)
     def _read_prefs(self):
         try:
-            return json.loads(self.prefs_path.read_text(encoding="utf-8"))
+            got = json.loads(self.prefs_path.read_text(encoding="utf-8"))
+            return got if isinstance(got, dict) else {}
         except (OSError, ValueError):
             return {}
 
-    def _save_prefs(self):
-        self.prefs.update(mode=self.mode_row.value, where=self.where_row.value, join=self.join_row.text.strip(),
-                          name=self.name_row.text.strip(), relay=self.relay_row.text.strip() or DEFAULT_RELAY)
+    def my_server(self):
         try:
+            return net.parse_server(self.server_row.text)
+        except ValueError:
+            return None
+
+    def _save_prefs(self):
+        if self.fixed_time is not None or not self.exe.exists():   # a render, or no game folder: write nothing
+            return
+        server = self.my_server()
+        self.prefs.update(mode=self.mode, where=self.where_row.value, join=self.join_row.text.strip(),
+                          name=self.name_row.text.strip())
+        if server is not None and not os.environ.get("GE007_LAUNCHER_SERVER"):
+            self.prefs["relay"] = net.save_server(server)
+        try:
+            self.data.mkdir(parents=True, exist_ok=True)
             tmp = self.prefs_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.prefs, indent=2), encoding="utf-8")
             os.replace(tmp, self.prefs_path)
@@ -508,7 +391,7 @@ class LaunchView(QWidget):
         self.hero, self.logo = pixmap("hero.jpg"), pixmap("logo.png")
 
     def fetch_art(self):
-        """Download the missing artwork once, on a background thread; failures leave the drawn banner."""
+        """Download the missing artwork once, on a background thread; failures leave the drawn pictures."""
         self.art_state = "fetching"
         folder = self.art_dir
 
@@ -532,6 +415,39 @@ class LaunchView(QWidget):
 
         threading.Thread(target=work, name="artwork", daemon=True).start()
 
+    def load_photos(self, wait=False):
+        """The photos the game's own character select shows (ge7photos.py): decoded once from the player's game
+        file into art/agents, on a background thread; the seats draw a silhouette until they are there."""
+        folder = self.art_dir / "agents"
+        found = {}
+        for n in range(ge7photos.PHOTOS):
+            path = folder / f"photo-{n:02d}.png"
+            if path.exists():
+                pix = QPixmap(str(path))
+                if not pix.isNull():
+                    found[n] = pix
+        self.photos = found
+        if len(found) == ge7photos.PHOTOS or self.photo_state not in ("idle", "done"):
+            return
+        roms = sorted(self.data.glob("*.z64"))
+        if not roms or self.photo_state == "done" and not wait:
+            return
+
+        def work():
+            try:
+                ge7photos.extract(roms[0], folder)
+            except Exception:
+                pass
+            self.photo_state = "ready"
+
+        self.photo_state = "decoding"
+        if wait:
+            work()
+            self.photo_state = "done"
+            self.load_photos()
+        else:
+            threading.Thread(target=work, name="photos", daemon=True).start()
+
     def _icon(self):
         if self.hero:
             w, h = self.hero.width(), self.hero.height()
@@ -539,120 +455,168 @@ class LaunchView(QWidget):
                                   round((ART_FACE[2] - ART_FACE[0]) * w), round((ART_FACE[3] - ART_FACE[1]) * h))
             return QIcon(face.scaled(256, 256, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                                      Qt.TransformationMode.SmoothTransformation))
-        pix = QPixmap(128, 128)
+        pix = QPixmap(256, 256)
         pix.fill(Qt.GlobalColor.transparent)
         p = QPainter(pix)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(INK)
-        p.setPen(QPen(GOLD, 6))
-        p.drawEllipse(QRectF(8, 8, 112, 112))
-        p.setPen(QPen(GOLD, 5))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QRectF(38, 38, 52, 52))
-        p.setBrush(GOLD)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QRectF(56, 56, 16, 16))
+        p.setBrush(look.INK)
+        p.setPen(QPen(look.GOLD, 10))
+        p.drawEllipse(QRectF(12, 12, 232, 232))
+        p.drawImage(QRectF(24, 24, 208, 208), self.barrel_img if hasattr(self, "barrel_img") else look.rifling(208, 1.0))
         p.end()
         return QIcon(pix)
 
     def refresh_ready(self):
+        self.game_found = self.exe.exists()
         missing = [n for n in ((GAME_EXE, "SDL2.dll") if IS_WIN else (GAME_EXE,)) if not (self.root / n).exists()]
-        no_rom = not list(self.data.glob("*.z64"))
-        if no_rom and not IS_MAC:
+        self.no_rom = not list(self.data.glob("*.z64"))
+        if not self.game_found:             # a launcher outside the game's folder: Play becomes Find Game
+            self.play_enabled = True
+            self.note = "This launcher can't see the game. Press Find Game and choose your GoldenEye 007 folder."
+            return
+        if self.no_rom and not IS_MAC:
             missing.append("the game file (data/*.z64)")
         self.play_enabled = not missing
-        if no_rom and IS_MAC and not missing:
-            self.note = "Press Play and choose your GoldenEye 007 (US) game file (.z64): it is copied into this folder once."
-        elif missing:
+        if missing:
             self.note = "Missing " + ", ".join(missing) + ". Put the launcher in the game's folder."
-        elif self.mode_row.value == "solo":
-            self.note = "F10 in the game opens every setting. Changes made here are saved when you press Play."
-        elif self.mode_row.value == "host":
-            self.note = "Each player uses their own PC and sees only their own view, full screen."
+        elif self.no_rom and IS_MAC:
+            self.note = "Press Play and choose your GoldenEye 007 (US) game file (.z64): it is copied into this folder once."
+        elif self.mode == "solo":
+            self.note = "F10 in the game opens every setting. What you change here is saved when you press Play."
+        elif self.mode == "host":
+            self.note = ("Your launcher is the server: friends on your network join by this machine's address."
+                         if self.where_row.value == "lan" else
+                         "The room lives on the match server; nobody has to open a port.")
         else:
-            self.note = "Ask the host for their room code (online) or their address (same network)."
+            self.note = "A code from a host on another server reads K7Q-M4X @ their.server: type it as it was sent."
 
-    # ------------------------------------------------------------ rows and geometry
-    @property
-    def top(self):
-        mode = self.mode_row.value
-        if mode == "host":
-            return [self.mode_row, self.where_row, self.name_row]
-        if mode == "join":
-            return [self.mode_row, self.join_row, self.name_row]
-        return [self.mode_row, self.screen_row, self.invpad_row]
+    # ------------------------------------------------------------ what is on screen
+    def dossier_rows(self):
+        if self.mode == "solo":
+            return [self.screen_row, self.cap_row, self.invpad_row]
+        if self.mode == "host":
+            return [self.where_row, self.name_row] + ([self.server_row] if self.where_row.value == "online" else [])
+        rows = [self.join_row, self.name_row]
+        try:
+            kind, _, server = net.parse_join(self.join_row.text, self.my_server() or net.DEFAULT_SERVER)
+            if kind == "room" and "@" not in self.join_row.text:
+                rows.append(self.server_row)
+        except ValueError:
+            if not net.looks_like_address(self.join_row.text):
+                rows.append(self.server_row)
+        return rows
 
-    @property
-    def rows(self):
-        if self.view == "lobby":
-            return self.lobby_rows()
-        return self.sections[self.open].rows if self.open >= 0 else self.top
+    DOSSIER = QRectF(716, 30, 356, 458)
 
-    @property
-    def items(self):
-        if self.view == "lobby":
-            return len(self.rows)
-        return len(self.rows) + (0 if self.open >= 0 else len(self.sections))
+    def page_rect(self):
+        r = self.DOSSIER
+        return QRectF(r.left() + 10, r.top() + 34, r.width() - 20, r.height() - 44)
 
-    ROW_H, ROW_GAP = 56, 8
+    def dossier_row_rect(self, k):
+        pg = self.page_rect()
+        return QRectF(pg.left() + 38, pg.top() + 178 + k * 76, pg.width() - 50, 62)
 
-    def fly_rect(self):
-        n = len(self.sections[self.open].rows) if self.open >= 0 else 0
-        h = min(max(96 + (self.ROW_H + self.ROW_GAP) * n, 280), self.H - 150)
-        return QRectF(40, self.H - 104 - h, self.W - 80, h)
+    def card_rect(self, i):
+        return QRectF(48 + i * 216, 292, 200, 196)
 
-    def row_rect(self, k):
-        if self.view == "lobby":
-            pitch = 36 if len(self.lobby_rows()) <= 9 else 33
-            return QRectF(70, self.TOP_Y + 220 + pitch * k, self.W - 140, pitch - 3)
-        y = self.fly_rect().top() + 70 if self.open >= 0 else self.TOP_Y + 14
-        return QRectF(70, y + (self.ROW_H + self.ROW_GAP) * k, self.W - 140, self.ROW_H)
+    def tile_rect(self, i):
+        return QRectF(48 + i * 260, 532, 244, 88)
 
-    def arrow_rect(self, k, right):
-        r = self.row_rect(k)
-        return QRectF(r.right() - 34 if right else r.right() - 66, r.center().y() - 15, 30, 30)
+    QUIT = QRectF(692, 650, 168, 56)
+    PLAY = QRectF(876, 650, 196, 56)
 
-    def value_rect(self, k):
-        r = self.row_rect(k)
-        return QRectF(r.left() + 200, r.top(), r.width() - 280, r.height())
+    def sheet_rect(self):
+        n = len(self.sections[self.sheet].rows)
+        h = 132 + n * 62 + 76
+        return QRectF((W - 640) / 2, (H - h) / 2, 640, h)
 
-    def section_rect(self, i):
-        w, g = 306, 28
-        x0 = (self.W - (2 * w + g)) / 2
-        return QRectF(x0 + (i % 2) * (w + g), self.TOP_Y + 14 + (self.ROW_H + self.ROW_GAP) * 3 + 26 + (i // 2) * 96, w, 62)
+    def sheet_row_rect(self, k):
+        s = self.sheet_rect()
+        return QRectF(s.left() + 40, s.top() + 104 + k * 62, s.width() - 80, 56)
 
-    def play_rect(self):
-        return QRectF(self.W / 2 + 12, self.H - 82, 250, 54)
+    def sheet_done_rect(self):
+        s = self.sheet_rect()
+        return QRectF(s.center().x() - 90, s.bottom() - 66, 180, 46)
 
-    def quit_rect(self):
-        return QRectF(self.W / 2 - 262, self.H - 82, 250, 54)
+    GUIDE = QRectF((W - 800) / 2, 34, 800, 676)
 
-    def hit(self, p: QPointF):
+    def guide_done_rect(self):
+        return QRectF(W / 2 - 90, self.GUIDE.bottom() - 66, 180, 46)
+
+    def lobby_row_rect(self, k):
+        n = len(self.lobby_rows())
+        pitch = 44 if n > 6 else 58
+        return QRectF(64, 182 + k * pitch, 520, pitch - 4)
+
+    def seat_rect(self, i):
+        return QRectF(628, 172 + i * 119, 444, 104)
+
+    INVITE = QRectF(640, 24, 432, 122)
+
+    def copy_rect(self):
+        r = self.INVITE
+        return QRectF(r.right() - 116, r.bottom() - 46, 100, 32)
+
+    def check_rect(self):
+        k = self.dossier_rows().index(self.server_row) if self.server_row in self.dossier_rows() else -1
+        if k < 0:
+            return QRectF()
+        r = self.dossier_row_rect(k)
+        return QRectF(r.right() - 66, r.top() + 18, 64, 26)
+
+    def items(self) -> list[Item]:
+        out = []
         if self.view == "connecting":
-            return ("back",) if self.quit_rect().contains(p) else None
-        if self.play_rect().contains(p):
-            return ("play",)
-        if self.quit_rect().contains(p):
-            return ("back",) if (self.open >= 0 or self.view == "lobby") else ("quit",)
-        if self.view == "main" and self.open < 0:
-            for i in range(len(self.sections)):
-                if self.section_rect(i).contains(p):
-                    return ("section", i)
-        for k, row in enumerate(self.rows):
-            if row.locked:
-                continue
-            if isinstance(row, TextRow) or row.activate:
-                if self.row_rect(k).contains(p):
-                    return ("row", k, 0)
-                continue
-            if self.arrow_rect(k, False).contains(p):
-                return ("row", k, -1)
-            if self.arrow_rect(k, True).contains(p):
-                return ("row", k, 1)
-            if self.value_rect(k).contains(p):
-                return ("row", k, 1)
-        if self.open >= 0 and not self.fly_rect().contains(p):
-            return ("back",)
+            return [Item(("btn", "cancel"), QRectF(W / 2 - 90, 574, 180, 52), "nav")]
+        if self.view == "lobby":
+            for k, row in enumerate(self.lobby_rows()):
+                if not row.locked:
+                    out.append(Item(("row", row.key), self.lobby_row_rect(k), "value", row))
+            out.append(Item(("btn", "copy"), self.copy_rect(), "nav"))
+            out.append(Item(("btn", "leave"), self.QUIT, "nav"))
+            out.append(Item(("btn", "play"), self.PLAY, "nav"))
+            return out
+        if self.guide:
+            return [Item(("btn", "done"), self.guide_done_rect(), "nav")]
+        if self.sheet >= 0:
+            for k, row in enumerate(self.sections[self.sheet].rows):
+                out.append(Item(("row", row.key), self.sheet_row_rect(k), "nav" if row.activate else "value", row))
+            out.append(Item(("btn", "done"), self.sheet_done_rect(), "nav"))
+            return out
+        for i, (m, _, _) in enumerate(MODES):
+            out.append(Item(("card", m), self.card_rect(i), "nav"))
+        for k, row in enumerate(self.dossier_rows()):
+            r = self.dossier_row_rect(k)
+            if row is self.server_row:
+                out.append(Item(("row", row.key), r.adjusted(0, 0, -74, 0), "text", row))
+                out.append(Item(("btn", "check"), self.check_rect(), "nav"))
+            else:
+                out.append(Item(("row", row.key), r, "text" if isinstance(row, TextRow) else "value", row))
+        for i in range(len(self.sections)):
+            out.append(Item(("tile", i), self.tile_rect(i), "nav"))
+        out.append(Item(("btn", "quit"), self.QUIT, "nav"))
+        out.append(Item(("btn", "play"), self.PLAY, "nav"))
+        return out
+
+    def item(self, id):
+        return next((it for it in self.items() if it.id == id), None)
+
+    def hit(self, pos: QPointF):
+        for it in self.items():
+            if it.rect.contains(pos):
+                if it.kind == "value":
+                    # the left third steps back, the rest forward
+                    side = -1 if pos.x() < it.rect.left() + it.rect.width() * 0.33 and self.view != "main" else 1
+                    if self.view == "main" and self.sheet < 0:
+                        side = -1 if pos.x() > it.rect.right() - 58 and pos.x() < it.rect.right() - 30 else 1
+                    elif self.view == "lobby" or self.sheet >= 0:
+                        side = -1 if it.rect.right() - 66 < pos.x() < it.rect.right() - 34 else 1
+                    return it.id + (side,)
+                return it.id
+        if self.guide and not self.GUIDE.contains(pos):
+            return ("btn", "done")
+        if self.sheet >= 0 and not self.guide and not self.sheet_rect().contains(pos):
+            return ("btn", "done")
         return None
 
     # ------------------------------------------------------------ input
@@ -660,153 +624,211 @@ class LaunchView(QWidget):
         h = self.hit(e.position())
         if h != self.hover:
             self.hover = h
-            self.update()
+            self.setCursor(Qt.CursorShape.PointingHandCursor if h else Qt.CursorShape.ArrowCursor)
 
     def mousePressEvent(self, e):
         self.pressed = self.hit(e.position())
-        self.update()
 
     def mouseReleaseEvent(self, e):
         h, p = self.hit(e.position()), self.pressed
         self.pressed = None
-        self.update()
-        if h != p or h is None:
+        if h is None or h != p:
             self.stop_editing()
             return
-        if h[0] != "row" or self.rows[h[1]] is not self.editing:
+        target = h[:2]
+        if self.editing is not None and target != ("row", self.editing.key):
             self.stop_editing()
-        if h[0] == "play":
-            self.play()
-        elif h[0] == "quit":
-            self.close()
-        elif h[0] == "back":
-            self.back()
-        elif h[0] == "section":
-            self.open_section(h[1])
-        else:
-            k = h[1]
-            self.focus = k
-            row = self.rows[k]
+        self.focus = target
+        self.activate(target, h[2] if len(h) > 2 else 1, mouse=True)
+
+    def activate(self, target, d=1, mouse=False):
+        kind, what = target
+        if kind == "card":
+            self.choose_mode(what)
+            if not mouse:
+                rows = self.dossier_rows()
+                if rows:
+                    self.focus = ("row", rows[0].key)
+        elif kind == "tile":
+            self.sheet = what
+            self.focus = ("row", self.sections[what].rows[0].key)
+        elif kind == "btn":
+            {"play": self.play, "quit": self.close, "leave": self.back, "cancel": self.back, "done": self.back,
+             "check": self.check_server, "copy": self.copy_invite}[what]()
+        elif kind == "row":
+            it = self.item(target)
+            if it is None:
+                return
+            row = it.row
             if isinstance(row, TextRow):
                 self.editing = row
                 self.caret_on = True
             elif row.activate:
                 row.activate()
+            elif not row.locked:
+                self.step_row(row, d)
+
+    def step_row(self, row, d):
+        row.step(d)
+        if row is self.where_row:
+            self.refresh_ready()
+        if self.view == "lobby":
+            self.lobby_row_changed(row)
+
+    def choose_mode(self, mode):
+        if mode != self.mode:
+            self.mode = mode
+            self.refresh_ready()
+
+    def move(self, direction):
+        items = self.items()
+        cur = next((it for it in items if it.id == self.focus), None)
+        if cur is None:
+            self.focus = items[0].id if items else None
+            return
+        c = cur.rect.center()
+        best, score = None, None
+        for it in items:
+            if it is cur:
+                continue
+            o = it.rect.center()
+            dx, dy = o.x() - c.x(), o.y() - c.y()
+            if direction == "up":
+                primary, secondary = -dy, abs(dx)
+            elif direction == "down":
+                primary, secondary = dy, abs(dx)
+            elif direction == "left":
+                primary, secondary = -dx, abs(dy)
             else:
-                self.step(k, h[2] or 1)
-        self.update()
+                primary, secondary = dx, abs(dy)
+            if primary <= 4:
+                continue
+            s = primary + secondary * 2.2
+            if score is None or s < score:
+                best, score = it, s
+        if best is not None:
+            self.focus = best.id
+            if best.id[0] == "card" and self.view == "main" and self.sheet < 0:
+                self.choose_mode(best.id[1])
 
     def keyPressEvent(self, e):
         key = e.key()
+        K = Qt.Key
         if self.editing is not None:
             row = self.editing
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape, Qt.Key.Key_Tab, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            if key in (K.Key_Return, K.Key_Enter, K.Key_Escape, K.Key_Tab, K.Key_Up, K.Key_Down):
                 self.stop_editing()
-                if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
-                    self.keyPressEvent(e)
-            elif key == Qt.Key.Key_Backspace:
-                row.text = row.text[:-1]
-            elif key == Qt.Key.Key_V and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                if key in (K.Key_Up, K.Key_Down):
+                    self.move("up" if key == K.Key_Up else "down")
+            elif key == K.Key_Backspace:
+                mods = e.modifiers()
+                if mods & Qt.KeyboardModifier.ControlModifier:          # Command (macOS) or Ctrl + Backspace: all of it
+                    row.text = ""
+                elif mods & Qt.KeyboardModifier.AltModifier:            # Option / Alt + Backspace: the last word
+                    row.text = row.text.rstrip()
+                    cut = max(row.text.rfind(c) for c in " @/:.-") + 1
+                    row.text = row.text[:cut]
+                else:
+                    row.text = row.text[:-1]
+                self.edited(row)
+            elif e.matches(QKeySequence.StandardKey.Paste):
                 clip = QGuiApplication.clipboard().text().strip().splitlines()
                 if clip:
-                    row.text = (row.text + clip[0])[:row.limit]
-            elif e.text() and e.text().isprintable():
+                    row.text = (row.text + clip[0].strip())[:row.limit]
+                    self.edited(row)
+            elif e.text() and e.text().isprintable() and not (e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier)):
                 row.text = (row.text + e.text())[:row.limit]
+                self.edited(row)
             self.caret_on = True
-            self.update()
             return
-        n, rc = max(self.items, 1), len(self.rows)
         if self.view == "connecting":
-            if key == Qt.Key.Key_Escape:
+            if key == K.Key_Escape:
                 self.back()
             return
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            if self.focus >= rc:
-                self.open_section(self.focus - rc)
-                return
-            row = self.rows[self.focus] if rc else None
-            if isinstance(row, TextRow) and not row.locked:
-                self.editing = row
-            elif row is not None and row.activate:
-                row.activate()
-            elif self.open >= 0:
-                self.back()
+        it = next((i for i in self.items() if i.id == self.focus), None)
+        if key in (K.Key_Return, K.Key_Enter, K.Key_Space):
+            if it is not None:
+                self.activate(it.id, 1)
+        elif key == K.Key_Escape:
+            self.back() if (self.guide or self.sheet >= 0 or self.view == "lobby") else self.close()
+        elif key == K.Key_P:
+            self.play()
+        elif key in (K.Key_Up, K.Key_Down):
+            self.move("up" if key == K.Key_Up else "down")
+        elif key in (K.Key_Left, K.Key_Right):
+            d = -1 if key == K.Key_Left else 1
+            if it is not None and it.kind == "value" and not it.row.locked:
+                self.step_row(it.row, d)
             else:
-                self.play()
-        elif key == Qt.Key.Key_Escape:
-            if self.open >= 0 or self.view == "lobby":
-                self.back()
-            else:
-                self.close()
-        elif key == Qt.Key.Key_Up:
-            self.focus = (self.focus + n - 1) % n
-        elif key == Qt.Key.Key_Down:
-            self.focus = (self.focus + 1) % n
-        elif key == Qt.Key.Key_Left:
-            self.step(self.focus, -1)
-        elif key == Qt.Key.Key_Right:
-            self.step(self.focus, 1)
+                self.move("left" if d < 0 else "right")
+        elif key in (K.Key_Tab, K.Key_Backtab):
+            items = self.items()
+            ids = [i.id for i in items]
+            k = ids.index(self.focus) if self.focus in ids else -1
+            self.focus = ids[(k + (-1 if key == K.Key_Backtab else 1)) % len(ids)]
         else:
             super().keyPressEvent(e)
+
+    def pad_word(self, word):
+        if word == "quit":
+            if self.view == "lobby":
+                self.leave_lobby()
+            self.close()
             return
-        self.update()
+        if self.editing is not None and word in ("accept", "back"):
+            self.stop_editing()
+            return
+        it = next((i for i in self.items() if i.id == self.focus), None)
+        if word in ("up", "down"):
+            self.move(word)
+        elif word in ("left", "right"):
+            if it is not None and it.kind == "value" and not it.row.locked:
+                self.step_row(it.row, -1 if word == "left" else 1)
+            else:
+                self.move(word)
+        elif word == "accept" and it is not None:
+            self.activate(it.id, 1)
+        elif word == "back":
+            if self.guide or self.sheet >= 0 or self.view in ("lobby", "connecting"):
+                self.back()
+            elif self.focus and self.focus[0] != "card":
+                self.focus = ("card", self.mode)
+        elif word == "play":
+            self.play()
+
+    def edited(self, row):
+        if row is self.server_row:
+            self.notes.pop("server", None)
+        elif row is self.join_row:
+            self.notes.pop("join", None)
 
     def stop_editing(self):
         if self.editing is None:
             return
         row, self.editing = self.editing, None
         row.text = row.text.strip()
+        if row is self.server_row:
+            try:
+                addr = net.parse_server(row.text)
+                row.text = "" if net.is_default(addr) else net.show_server(addr)
+                self.notes.pop("server", None)
+            except ValueError as err:
+                self.notes["server"] = (str(err), look.RED)
         if row is self.name_row and self.link and self.view == "lobby":
             self.link.send({"t": "me", "name": row.text or "Player"})
-        self.update()
-
-    def _blink(self):
-        if self.art_state == "ready":       # the download thread finished: show what it brought
-            self.art_state = "done"
-            self.load_art()
-            self.setWindowIcon(self._icon())
-            self.update()
-        if self.editing is not None:
-            self.caret_on = not self.caret_on
-            self.update()
-        elif self.view == "connecting":
-            self.update()
-
-    def step(self, k, d):
-        if k >= len(self.rows):
-            if self.view == "main":
-                self.focus = (self.focus + d + self.items) % self.items
-            return
-        row = self.rows[k]
-        if row.locked or isinstance(row, TextRow):
-            return
-        if row.activate:
-            row.activate()
-            return
-        row.index = (row.index + d) % len(row.choices)
-        if row is self.mode_row:
-            self.refresh_ready()
-        if self.view == "lobby":
-            self.lobby_row_changed(row)
-
-    def open_section(self, i):
-        s = self.sections[i]
-        self.focus = len(self.top) + i
-        if s.activate:
-            s.activate()
-            return
-        self.open, self.focus, self.hover = i, 0, None
-        self.update()
+        self._save_prefs()
 
     def back(self):
         self.stop_editing()
-        if self.view in ("lobby", "connecting"):
+        if self.guide:
+            self.guide = False
+            self.focus = ("row", "guide_keys") if self.sheet >= 0 else ("tile", 1)
+        elif self.view in ("lobby", "connecting"):
             self.leave_lobby()
-        elif self.open >= 0:
-            self.focus = len(self.top) + self.open
-            self.open = -1
-            self.hover = None
-        self.update()
+            self.focus = ("btn", "play")
+        elif self.sheet >= 0:
+            self.focus = ("tile", self.sheet)
+            self.sheet = -1
 
     # ------------------------------------------------------------ actions
     def open_files(self):
@@ -816,34 +838,93 @@ class LaunchView(QWidget):
         log = self.data / "ge007.log"
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(log if log.exists() else self.data)))
 
+    def open_guide(self):
+        self.guide = True
+        self.focus = ("btn", "done")
+
+    def open_server_guide(self):
+        for guide in (self.root / "tools" / "netplay" / "SERVER.md", self.root / "README.md"):
+            if guide.exists():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide)))
+                return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))
+
+    def copy_invite(self):
+        if not self.lobby:
+            return
+        if self.lan_room:
+            text = self.lan_text.split(" or ")[0] if self.lan_text else net.show_server(self.server_addr)
+        else:
+            text = net.invite(self.lobby["code"], self.server_addr)
+        QGuiApplication.clipboard().setText(text)
+        self.copied_at = self.now()
+
+    def check_server(self):
+        self.stop_editing()
+        addr = self.my_server()
+        if addr is None:
+            return
+        if self.probe is not None:
+            return
+        self.notes["server"] = (f"Checking {net.show_server(addr)}…", look.PAPER_DIM)
+        self.probe = net.ServerProbe(addr, self)
+
+        def done(ok, text, _ms):
+            self.probe = None
+            self.notes["server"] = (text, look.QColor(30, 110, 40) if ok else look.STAMP)
+
+        self.probe.finished.connect(done)
+        self.probe.start()
+
     def play(self):
         if self.view == "lobby":
             self.start_pressed()
             return
+        if self.sheet >= 0:
+            self.back()
         if not self.play_enabled or self.process or self.view != "main":
             return
-        if IS_MAC and not list(self.data.glob("*.z64")) and not self.choose_rom():
-            return
         self.stop_editing()
-        self.open = -1
+        if not self.game_found:
+            self.find_game()
+            return
+        if IS_MAC and self.no_rom and not self.choose_rom():
+            return
         self._save_prefs()
         try:
             self.write_settings()
-        except OSError as e:
-            QMessageBox.critical(self, "GoldenEye 007", f"Couldn't save the settings: {e}")
+        except OSError as err:
+            QMessageBox.critical(self, "GoldenEye 007", f"Couldn't save the settings: {err}")
             return
-        mode = self.mode_row.value
-        if mode == "solo":
+        if self.mode == "solo":
             self.start_game({})
-        elif mode == "host":
+        elif self.mode == "host":
             self.host_game()
         else:
             self.join_game()
 
+    def find_game(self):
+        """Choose the game's folder; remember it and open the launcher on it."""
+        start = next((str(p.parent) for p in usual_places() if p.parent.exists()), str(Path.home()))
+        chosen = QFileDialog.getExistingDirectory(self, "Choose your GoldenEye 007 folder", start)
+        if not chosen:
+            return
+        folder = Path(chosen)
+        if not (folder / GAME_EXE).exists():
+            QMessageBox.warning(self, "GoldenEye 007", f"That folder doesn't hold the game ({GAME_EXE}). Choose the "
+                                "folder the network play release was unpacked or installed into.")
+            return
+        launcher_settings().setValue("game_folder", str(folder))
+        launcher_settings().sync()
+        args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+        env = {k: v for k, v in os.environ.items() if k != "GE007_DIR"}
+        subprocess.Popen([sys.executable, *args], env=env, close_fds=True)
+        QApplication.instance().quit()
+
     def game_environment(self, extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GE_")}
         env.update(extra)
-        for pair in os.environ.get("GE007_LAUNCHER_GAMEENV", "").split(";"):     # development: extra settings for the game
+        for pair in os.environ.get("GE007_LAUNCHER_GAMEENV", "").split(";"):     # tests: extra settings for the game
             k, eq, v = pair.partition("=")
             if eq:
                 env[k] = v
@@ -852,6 +933,7 @@ class LaunchView(QWidget):
     def choose_rom(self) -> bool:
         """macOS has no installer step that copies the game file in: ask for it once, check it is the US
         version (the one rooms play), copy it into data/."""
+        import hashlib
         path, _ = QFileDialog.getOpenFileName(self, "Choose your GoldenEye 007 (US) game file", str(Path.home()),
                                               "Nintendo 64 game (*.z64)")
         if not path:
@@ -867,27 +949,30 @@ class LaunchView(QWidget):
                 return False
             self.data.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, self.data / "ge007.ntsc-final.z64")
-        except OSError as e:
-            QMessageBox.critical(self, "GoldenEye 007", f"Couldn't copy the game file: {e}")
+            self.photo_state = "idle"
+            self.load_photos()
+        except OSError as err:
+            QMessageBox.critical(self, "GoldenEye 007", f"Couldn't copy the game file: {err}")
             return False
         self.refresh_ready()
-        self.update()
         return True
 
     def start_game(self, extra, args=()):
         try:
+            self.data.mkdir(parents=True, exist_ok=True)
             self.log_handle = open(self.data / "ge007.log", "w", encoding="utf-8", errors="replace")
             self.process = subprocess.Popen([str(self.exe), *args], cwd=str(self.root), env=self.game_environment(extra),
                                             stdin=subprocess.DEVNULL, stdout=self.log_handle, stderr=subprocess.STDOUT,
                                             creationflags=CREATE_NO_WINDOW)
-        except OSError as e:
+        except OSError as err:
             self.process = None
             if self.log_handle:
                 self.log_handle.close()
                 self.log_handle = None
-            QMessageBox.critical(self, "GoldenEye 007", f"Couldn't start the game: {e}")
+            QMessageBox.critical(self, "GoldenEye 007", f"Couldn't start the game: {err}")
             return False
         self.started = time.time()
+        self.pad.suspend()
         self.hide()
         self.watch.start()
         return True
@@ -904,6 +989,7 @@ class LaunchView(QWidget):
         was_match, self.match = self.match, None
         self.ini.reload()
         self._build_settings()              # the game may have changed its own settings (F10)
+        self.pad.resume()
         self.show()
         self.raise_()
         self.activateWindow()
@@ -929,7 +1015,6 @@ class LaunchView(QWidget):
         elif code not in (0, None) and time.time() - self.started < 600:
             QMessageBox.warning(self, "GoldenEye 007 stopped unexpectedly",
                                 "Open Files, Last Log to see what the game wrote before it stopped.")
-        self.update()
 
     def read_status(self):
         out = {}
@@ -955,60 +1040,93 @@ class LaunchView(QWidget):
         rom = next(iter(sorted(self.data.glob("*.z64"))))
         return {"name": self.name_row.text.strip() or "Player", "build": build_identity(self.exe), "rom": sha16(rom)}
 
-    def relay(self):
-        text = self.relay_row.text.strip() or DEFAULT_RELAY
-        host, _, port = text.rpartition(":")
-        return (host, int(port)) if host and port.isdigit() else (text, LAN_PORT)
+    def fail(self, field, text):
+        """Back to the main screen, the problem written under the field it came from."""
+        self.leave_lobby()
+        self.notes[field] = (text, look.STAMP)
+        row = {"server": self.server_row, "join": self.join_row}.get(field)
+        if row is not None and row in self.dossier_rows():
+            self.focus = ("row", row.key)
 
     def host_game(self):
         first = {"t": "host", **self.identity()}
         if self.where_row.value == "lan":
             try:
                 port, self.stop_server = ge7server.run_in_thread(LAN_PORT, "0.0.0.0", single=True)
-            except OSError as e:
-                QMessageBox.critical(self, "GoldenEye 007", f"Couldn't open port {LAN_PORT} on this PC: {e}")
+            except OSError as err:
+                self.notes["where"] = (f"Couldn't open port {LAN_PORT} on this machine: {err}", look.STAMP)
                 return
-            addrs = lan_addresses()
-            self.lan_text = " or ".join(addrs[:2]) if addrs else "this PC's address"
+            addrs = net.lan_addresses()
+            self.lan_text = " or ".join(addrs[:2]) if addrs else "this machine's address"
+            self.lan_room = True
             self.server_addr = ("127.0.0.1", port)
-        else:
-            self.lan_text = ""
-            self.server_addr = self.relay()
-            first["code"] = self.prefs.get("room", "")
-        self.connect_lobby(first)
+            self.connect_lobby(first, probe=False, field="where")
+            return
+        addr = self.my_server()
+        if addr is None:
+            self.focus = ("row", "server")
+            return
+        self.lan_text, self.lan_room = "", False
+        self.server_addr = addr
+        first["code"] = self.prefs.get("room", "")
+        self.connect_lobby(first, probe=True, field="server")
 
     def join_game(self):
-        target = self.join_row.text.strip()
-        if not target:
+        if not self.join_row.text.strip():
+            self.focus = ("row", "join")
             self.editing = self.join_row
-            self.focus = 1
-            self.update()
             return
-        code = ge7server.clean_code(target)
-        looks_like_address = "." in target or ":" in target or target.lower() == "localhost"
-        if not looks_like_address and len(code) == ge7server.CODE_LEN:
-            self.server_addr = self.relay()
-            first = {"t": "join", "code": code, **self.identity()}
-        elif looks_like_address:
-            host, _, port = target.partition(":")
-            self.server_addr = (host.strip(), int(port) if port.strip().isdigit() else LAN_PORT)
-            first = {"t": "join", "code": "", **self.identity()}
-        else:
-            QMessageBox.information(self, "GoldenEye 007",
-                                    "A room code has six letters or digits, like K7Q-M4X.\n"
-                                    "An address looks like 192.168.1.20.")
+        try:
+            kind, code, addr = net.parse_join(self.join_row.text, self.my_server() or net.DEFAULT_SERVER)
+        except ValueError as err:
+            self.notes["join"] = (str(err), look.STAMP)
+            self.focus = ("row", "join")
             return
-        self.lan_text = ""
-        self.connect_lobby(first)
+        self.lan_text, self.lan_room = "", kind == "lan"
+        self.server_addr = addr
+        first = {"t": "join", "code": code, **self.identity()}
+        field = "server" if kind == "room" and "@" not in self.join_row.text else "join"
+        self.connect_lobby(first, probe=True, field=field)
 
-    def connect_lobby(self, first):
-        self.view, self.lobby, self.lobby_note, self.focus = "connecting", None, "", 0
-        self.link = LobbyLink(self)
-        self.link.connect_to(self.server_addr[0], self.server_addr[1], first)
-        self.connect_started = time.time()
-        self.update()
+    def connect_lobby(self, first, probe, field):
+        self.view, self.lobby, self.lobby_note = "connecting", None, ""
+        self.connect_field = field
+        self.connect_started = self.now()
+        self.focus = ("btn", "cancel")
+        self.notes.pop(field, None)
+        self.connect_stage = "checking" if probe else "joining"
+
+        def open_lobby():
+            self.connect_stage = "joining"
+            self.link = net.LobbyLink(self.server_addr, self)
+            self.link.message.connect(self.lobby_message)
+            self.link.lost.connect(self.lobby_closed)
+            self.link.connect_to(first)
+
+        if not probe:
+            open_lobby()
+            return
+        self.probe = net.ServerProbe(self.server_addr, self)
+
+        def checked(ok, text, _ms):
+            self.probe = None
+            if self.view != "connecting":
+                return
+            if ok:
+                open_lobby()
+            else:
+                self.fail(field, text)
+
+        self.probe.finished.connect(checked)
+        self.probe.start()
 
     def leave_lobby(self):
+        if self.probe is not None and self.view == "connecting":
+            try:
+                self.probe.finished.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            self.probe = None
         if self.link:
             self.link.close()
             self.link = None
@@ -1018,15 +1136,18 @@ class LaunchView(QWidget):
             except Exception:
                 pass
             self.stop_server = None
-        self.view, self.lobby, self.focus = "main", None, 0
+        self.view, self.lobby, self._lobby_rows = "main", None, None
+        if self.focus and self.focus[0] not in ("card", "row", "tile", "btn"):
+            self.focus = ("card", self.mode)
 
     def lobby_closed(self, why):
         if self.link is None:
             return
-        self.leave_lobby()
-        self.update()
-        if not (self.process and self.process.poll() is None):
-            QMessageBox.information(self, "GoldenEye 007", why)
+        field = getattr(self, "connect_field", "server")
+        in_room = self.view == "lobby"
+        self.fail(field if not in_room else ("join" if self.mode == "join" else "where"), why)
+        if in_room:
+            self.notes[("join" if self.mode == "join" else "where")] = (why, look.STAMP)
 
     def lobby_message(self, msg):
         kind = msg.get("t")
@@ -1035,57 +1156,55 @@ class LaunchView(QWidget):
             self.lobby = msg
             self.view = "lobby"
             if first:
-                self.focus = 0
                 self._lobby_rows = None
-                if msg["you"] == 0 and not self.lan_text:
+                if msg["you"] == 0 and not self.lan_room:
                     self.prefs["room"] = msg["code"]
                     self._save_prefs()
                 if self.link:
                     self.link.send({"t": "me", "char": self.prefs.get("char", -1), "handicap": self.prefs.get("handicap", 5)})
                     if msg["you"] == 0 and isinstance(self.prefs.get("match"), dict):
                         self.link.send({"t": "config", "config": self.prefs["match"]})
+                rows = [r for r in self.lobby_rows() if not r.locked]
+                self.focus = ("row", rows[0].key) if rows else ("btn", "play" if msg["you"] == 0 else "leave")
             self.sync_lobby_rows()
         elif kind == "error":
             if self.view == "connecting":
-                self.leave_lobby()
-                QMessageBox.information(self, "GoldenEye 007", msg.get("msg", "The server refused."))
+                # say which server said it: two people set to different servers otherwise just read "no such room"
+                where = "your launcher" if self.lan_text else net.show_server(self.server_addr)
+                self.fail(getattr(self, "connect_field", "server"), f"{where}: {msg.get('msg', 'The server refused.')}")
             else:
                 self.lobby_note = msg.get("msg", "")
         elif kind == "closed":
             self.lobby_closed(msg.get("msg", "The room was closed."))
-            return
         elif kind == "start":
             self.start_match(msg)
-        self.update()
 
-    # ------------------------------------------------------------ the lobby's rows
+    # ------------------------------------------------------------ the room's rows
     def lobby_rows(self):
-        if getattr(self, "_lobby_rows", None) is None:
+        if self._lobby_rows is None:
             host = bool(self.lobby and self.lobby["you"] == 0)
             lock = not host
-            self.l_mode = Row("Game", [(0, "Deathmatch", "The multiplayer game: two to four players"),
-                                       (1, "Co-op Mission", "A story mission, two players together")], locked=lock)
-            self.l_mission = Row("Mission", [(num, name, "") for num, name in MISSIONS], locked=lock)
-            self.l_diff = Row("Difficulty", [(i, n, "") for i, n in enumerate(DIFFICULTIES)], locked=lock)
-            self.l_stage = Row("Stage", [(i, n, f"Up to {m} players") for i, n, m in STAGES], locked=lock)
-            self.l_scen = Row("Scenario", [(i, n, note) for i, n, note, _, _ in SCENARIOS], locked=lock)
-            self.l_len = Row("Length", [(i, n, "") for i, n in enumerate(LENGTHS)], locked=lock)
-            self.l_weap = Row("Weapons", [(i, n, "") for i, n in enumerate(WEAPONS)], locked=lock)
-            self.l_aim = Row("Aiming", [(i, n, "") for i, n in enumerate(AIMS)], locked=lock)
-            self.l_aspect = Row("Picture", [(a, a, "Everyone's picture has this shape") for a in ASPECTS], locked=lock)
-            self.l_fov = Row("Field of View", [(v, f"{v}%", "The same for everyone") for v in range(80, 135, 5)], locked=lock)
-            self.l_char = Row("Your Character", [(-1, "Any", "The first one free")] + [(i, n, "") for i, n in enumerate(CHARACTERS)])
-            self.l_hcap = Row("Your Health", [(i, n, "Handicap") for i, n in enumerate(HANDICAPS)])
-            self._lobby_rows = [self.l_mode, self.l_mission, self.l_diff, self.l_stage, self.l_scen, self.l_len, self.l_weap,
-                                self.l_aim, self.l_aspect, self.l_fov, self.l_char, self.l_hcap]
-        # a co-op mission has its own rows; both players are Bond, on the mission's own terms
+            self.l_mode = Row("l_mode", "Game", [(0, "Deathmatch", "Two to four players"),
+                                                 (1, "Co-op Mission", "Story, two players")], locked=lock)
+            self.l_mission = Row("l_mission", "Mission", [(num, name, MISSION_PLACE.get(num, "")) for num, name in MISSIONS], locked=lock)
+            self.l_diff = Row("l_diff", "Difficulty", [(i, n, "") for i, n in enumerate(DIFFICULTIES)], locked=lock)
+            self.l_stage = Row("l_stage", "Stage", [(i, n, f"Up to {m} players") for i, n, m in STAGES], locked=lock)
+            self.l_scen = Row("l_scen", "Scenario", [(i, n, note) for i, n, note, _, _ in SCENARIOS], locked=lock)
+            self.l_len = Row("l_len", "Length", [(i, n, "") for i, n in enumerate(LENGTHS)], locked=lock)
+            self.l_weap = Row("l_weap", "Weapons", [(i, n, "") for i, n in enumerate(WEAPONS)], locked=lock)
+            self.l_aim = Row("l_aim", "Aiming", [(i, n, "") for i, n in enumerate(AIMS)], locked=lock)
+            self.l_aspect = Row("l_aspect", "Picture", [(a, a, "Everyone's picture has this shape") for a in ASPECTS], locked=lock)
+            self.l_fov = Row("l_fov", "Field of View", [(v, f"{v}%", "The same for everyone") for v in range(80, 135, 5)], locked=lock)
+            self.l_char = Row("l_char", "Your Character", [(-1, "Any", "The first one free")] + [(i, n, "") for i, n in enumerate(CHARACTERS)])
+            self.l_hcap = Row("l_hcap", "Your Health", [(i, n, "Handicap") for i, n in enumerate(HANDICAPS)])
+            self._lobby_rows = True
         if self.l_mode.value == 1:
             return [self.l_mode, self.l_mission, self.l_diff, self.l_aspect, self.l_fov]
         return [self.l_mode, self.l_stage, self.l_scen, self.l_len, self.l_weap, self.l_aim, self.l_aspect, self.l_fov,
                 self.l_char, self.l_hcap]
 
     def sync_lobby_rows(self):
-        rows = self.lobby_rows()
+        self.lobby_rows()
         cfg = self.lobby["config"]
         me = self.lobby["players"][self.lobby["you"]]
         for row, key in ((self.l_stage, "stage"), (self.l_scen, "scenario"), (self.l_len, "length"), (self.l_weap, "weapons"),
@@ -1096,9 +1215,13 @@ class LaunchView(QWidget):
         self.l_diff.select(cfg.get("difficulty", 0))
         self.l_char.select(me["char"])
         self.l_hcap.select(me["handicap"])
-        self.focus = min(self.focus, len(self.lobby_rows()) - 1)
+        if self.focus and self.focus[0] == "row" and self.item(self.focus) is None:
+            rows = [r for r in self.lobby_rows() if not r.locked]
+            self.focus = ("row", rows[0].key) if rows else ("btn", "play" if self.lobby["you"] == 0 else "leave")
 
     def lobby_row_changed(self, row):
+        if self.link is None:
+            return
         if row in (self.l_char, self.l_hcap):
             self.prefs.update(char=self.l_char.value, handicap=self.l_hcap.value)
             self.link.send({"t": "me", "char": self.l_char.value, "handicap": self.l_hcap.value})
@@ -1106,8 +1229,8 @@ class LaunchView(QWidget):
         cfg = {"stage": self.l_stage.value, "scenario": self.l_scen.value, "length": self.l_len.value,
                "weapons": self.l_weap.value, "aim": self.l_aim.value, "aspect": self.l_aspect.value, "fov": self.l_fov.value,
                "coop": self.l_mode.value, "mission": self.l_mission.value, "difficulty": self.l_diff.value}
-        self.focus = min(self.focus, len(self.lobby_rows()) - 1)
         self.prefs["match"] = cfg
+        self._save_prefs()
         self.link.send({"t": "config", "config": cfg})
 
     def start_problem(self):
@@ -1152,7 +1275,6 @@ class LaunchView(QWidget):
                "GE_NETOPTS": opts, "GE_NETSTATUS": str(status), "GE_MPVIRT": "3"}
         args = []
         if cfg.get("coop"):
-            # a story mission with two players: the solo stage and difficulty on the command line
             env["GE_NETOPTS"] += ",coop=1"
             env["GE_COOP"] = "1"
             args = [f"-level_{cfg.get('mission', 33):02d}"] + ([f"-hard{cfg['difficulty']}"] if cfg.get("difficulty") else [])
@@ -1163,321 +1285,610 @@ class LaunchView(QWidget):
             self.match = None
 
     # ------------------------------------------------------------ drawing
+    def is_hot(self, id):
+        return self.hover is not None and self.hover[:2] == id
+
+    def is_focus(self, id):
+        return self.focus == id
+
     def paintEvent(self, _):
         p = QPainter(self)
-        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.TextAntialiasing)
-        b = QRectF(self.rect())
-        p.fillRect(b, INK)
-        g = QRadialGradient(QPointF(b.width() / 2, b.height() * 0.55), b.height() * 0.8)
-        g.setColorAt(0, QColor.fromRgbF(0.075, 0.078, 0.09))
-        g.setColorAt(1, INK)
-        p.fillRect(b, g)
-        if self.hero:                       # the key art, very faint, behind the whole page
-            self.cover(p, self.hero, b, 0.045, (0.5, 0.5))
-        self.draw_banner(p, QRectF(0, 0, b.width(), self.BANNER))
-        if self.view == "main":
-            self.draw_main(p, b)
-        elif self.view == "connecting":
-            dots = "." * (1 + int(time.time() * 2) % 3)
-            self.text(p, "CONNECTING" + dots, din(34), GOLD, QRectF(0, 380, b.width(), 44), Qt.AlignmentFlag.AlignHCenter, kern=5)
-            self.text(p, f"{self.server_addr[0]} : {self.server_addr[1]}", body(15), DIM, QRectF(0, 430, b.width(), 22),
-                      Qt.AlignmentFlag.AlignHCenter)
-            self.button(p, self.quit_rect().translated(137, 0), "CANCEL", ("back",), False)
+        self.paint(p)
+        p.end()
+
+    HINTS = QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform | QPainter.RenderHint.TextAntialiasing
+
+    def signature(self):
+        """Everything the still part of the window shows: when it changes, that layer is drawn again."""
+        rows = tuple((r.key, r.index, r.text) for sec in self.sections for r in sec.rows)
+        rows += tuple((r.key, r.index, r.text) for r in (self.where_row, self.join_row, self.name_row, self.server_row))
+        lobby = json.dumps(self.lobby, sort_keys=True) if self.lobby else ""
+        lrows = tuple((r.key, r.index) for r in self.lobby_rows()) if self.lobby else ()
+        return (self.view, self.mode, self.sheet, self.guide, self.focus, self.hover, self.pressed,
+                self.editing.key if self.editing else None, self.caret_on if self.editing else None, rows,
+                tuple(sorted((k, v[0]) for k, v in self.notes.items())), lobby, lrows, self.lobby_note,
+                self.now() - self.copied_at < 1.6, self.probe is not None, self.play_enabled, self.no_rom, self.note,
+                self.hero is None, self.logo is None, len(self.photos), self.lan_text, self.lan_room, self.server_addr, self.pad.connected())
+
+    def paint(self, p: QPainter):
+        """A frame is one copy of a finished picture (the backdrop and everything still, rebuilt only when one of
+        them changes) plus the few things that move: sparks behind the panels, the title's light, the dots."""
+        p.setRenderHints(self.HINTS)
+        t, self.frame_t = (self.frame_t if self.frame_t is not None else self.now()), None   # the time dirty() used
+        dpr = p.device().devicePixelRatioF() or 1.0
+        dim = 0.75 if self.view == "lobby" else 1.0
+        bg = self.backdrop.key(self.hero, t, dim, dpr)
+        if self.view == "connecting":
+            self.backdrop.paint_base(p, self.hero, bg)
+            self.backdrop.paint_sparks(p, t, dim)
+            self.paint_connecting(p, t)
+            self.paint_footer(p)
+            return
+        sig = self.signature()
+        if getattr(self, "_still_sig", None) != (sig, dpr):
+            img = QImage(round(W * dpr), round(H * dpr), QImage.Format.Format_ARGB32_Premultiplied)
+            img.setDevicePixelRatio(dpr)
+            img.fill(Qt.GlobalColor.transparent)
+            q = QPainter(img)
+            q.setRenderHints(self.HINTS)
+            if self.view == "main":
+                self.paint_main(q, t)
+                if self.sheet >= 0:
+                    self.paint_sheet(q, t)
+                if self.guide:
+                    self.paint_guide(q)
+            else:
+                self.paint_lobby(q, t)
+            self.paint_footer(q)
+            q.end()
+            self._still, self._still_sig, self._base_key = img, (sig, dpr), None
+        if self._base_key != bg:
+            base = QImage(round(W * dpr), round(H * dpr), QImage.Format.Format_RGB32)
+            base.setDevicePixelRatio(dpr)
+            q = QPainter(base)
+            q.setRenderHints(self.HINTS)
+            self.backdrop.paint_base(q, self.hero, bg)
+            q.drawImage(QPointF(0, 0), self._still)
+            q.end()
+            self._base, self._base_key = base, bg
+        p.drawImage(QPointF(0, 0), self._base)
+        overlay = self.sheet >= 0 or self.guide
+        if not overlay:
+            p.save()
+            p.setClipRegion(self.spark_region())
+            self.backdrop.paint_sparks(p, t, dim)
+            p.restore()
+        if self.view == "main" and not overlay:
+            self.paint_main_live(p, t)
+        elif self.view == "lobby":
+            self.paint_lobby_live(p, t)
+
+    def spark_region(self):
+        """Where sparks may show: the backdrop, not the panels (they rise behind them)."""
+        region = QRegion(0, 0, W, H)
+        if self.view == "lobby":
+            rects = [QRectF(44, 166, 560, 474), self.INVITE] + [self.seat_rect(i) for i in range(4)]
         else:
-            self.draw_lobby(p, b)
+            rects = [self.DOSSIER.adjusted(0, 0, 8, 12)] + [self.card_rect(i).adjusted(-6, -10, 6, 6) for i in range(3)] \
+                + [self.tile_rect(i).adjusted(-4, -4, 4, 4) for i in range(4)]
+        for r in rects + [self.QUIT.adjusted(-5, -5, 5, 5), self.PLAY.adjusted(-5, -5, 5, 5)]:
+            region -= QRegion(r.toAlignedRect())
+        return region
 
-    def draw_main(self, p, b):
-        fly = self.open
-        saved = (self.focus, self.hover)
-        self.open = -1
-        if fly >= 0:
-            self.focus = self.hover = None
-        self.draw_panel(p, QRectF(54, self.TOP_Y, b.width() - 108, (self.ROW_H + self.ROW_GAP) * len(self.top) + 20))
-        self.draw_rows(p)
+    def paint_main_live(self, p, t, before=False):
+        """The moving parts of the main screen, drawn every frame around the still layer."""
+        if before:
+            return
+        self.title_big.paint_sheen(p, *self.title_pos(), t)
+        look.barrel_dots(p, 70, 600, 160, t)
+        for i, (m, _, _) in enumerate(MODES):
+            r = self.card_rect(i).translated(0, -4 if m == self.mode else (-2 if self.is_hot(("card", m)) else 0))
+            if self.hero is None and m == self.mode:
+                self.paint_card_picture(p, r, m, t)
+            if m == self.mode:
+                pulse = 0.6 + 0.4 * math.sin(t * 3)
+                p.setBrush(look.alpha(look.RED, pulse))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawEllipse(QPointF(r.center().x(), r.bottom() - 13), 3.4, 3.4)
+        if self.hero is None:
+            self.paint_photo(p, t, "inside")
+        if self.play_enabled:
+            look.play_glow(p, self.PLAY, t)
+
+    def paint_lobby_live(self, p, t):
+        tb = self.title_small
+        tb.paint_sheen(p, 48, 30 + (60 - tb.height) / 2, t)
+        if self.lobby and self.lobby["you"] == 0 and self.start_problem() is None:
+            look.play_glow(p, self.PLAY, t)
+
+    # main ------------------------------------------------------------------------------
+    def title_pos(self):
+        tb = self.title_big
+        return 48 + (592 - tb.width) / 2, 40 + (100 - tb.height) / 2
+
+    def paint_main(self, p, t):
+        self.title_big.paint_still(p, *self.title_pos())
+        look.diamond_rule(p, 60, 628, 160)
+        look.draw_text(p, "RARE  ·  NINTENDO 64  ·  1997", look.ui(13, QFont.Weight.Bold, kern=5), look.GOLD,
+                       QRectF(48, 172, 592, 22), Qt.AlignmentFlag.AlignHCenter)
+        look.draw_text(p, TAGLINES[self.mode], look.body(17, italic=True), look.TEXT, QRectF(78, 200, 532, 52),
+                       Qt.AlignmentFlag.AlignHCenter, shadow=0.7, wrap=True)
+        look.draw_text(p, "HOW WILL YOU PLAY", look.ui(13, QFont.Weight.Bold, kern=6), look.GOLD,
+                       QRectF(50, 264, 400, 20), shadow=0.6)
+        for i, (m, title, sub) in enumerate(MODES):
+            self.paint_card(p, self.card_rect(i), m, title, sub, t)
+        self.paint_dossier(p, t)
+        look.draw_text(p, "SETTINGS", look.ui(13, QFont.Weight.Bold, kern=6), look.GOLD, QRectF(50, 504, 400, 20), shadow=0.6)
         for i, s in enumerate(self.sections):
-            r = self.section_rect(i)
-            focused = fly < 0 and self.focus == len(self.top) + i
-            self.section_tile(p, r, s, ("section", i), focused)
-        if self.note:
-            last = self.section_rect(len(self.sections) - 1)
-            self.text(p, self.note, body(13.5), DIM, QRectF(54, last.bottom() + 30, b.width() - 108, 40), Qt.AlignmentFlag.AlignHCenter)
-        self.open = fly
-        self.focus, self.hover = saved
-        if self.open >= 0:
-            p.fillRect(b, QColor(0, 0, 0, 165))
-            f = self.fly_rect()
-            p.fillRect(f, QColor.fromRgbF(0.05, 0.052, 0.06, 0.99))
-            p.setPen(QPen(GOLD_DIM, 1))
-            p.drawRect(f.adjusted(0.5, 0.5, -0.5, -0.5))
-            self.brackets(p, f.adjusted(-5, -5, 5, 5), 22, 3, GOLD)
-            self.text(p, self.sections[self.open].title.upper(), din(30), GOLD, QRectF(f.left(), f.top() + 16, f.width(), 36),
-                      Qt.AlignmentFlag.AlignHCenter, kern=5)
-            p.fillRect(QRectF(f.left() + 30, f.top() + 58, f.width() - 60, 1), with_alpha(GOLD_DIM, 0.6))
-            self.draw_rows(p)
-        back = self.open >= 0
-        self.button(p, self.quit_rect(), "BACK" if back else "QUIT", ("back",) if back else ("quit",), False)
-        label = {"solo": "PLAY", "host": "OPEN ROOM", "join": "JOIN"}[self.mode_row.value]
-        self.button(p, self.play_rect(), label, ("play",), True, self.play_enabled)
+            self.paint_tile(p, self.tile_rect(i), s, ("tile", i))
+        look.draw_text(p, self.note, look.body(13.5), look.DIM, QRectF(50, 648, 610, 60),
+                       Qt.AlignmentFlag.AlignLeft, shadow=0.6, wrap=True)
+        look.diamond_rule(p, 692, 1072, 636)
+        look.button(p, self.QUIT, "QUIT", "plain", self.is_hot(("btn", "quit")), self.pressed == ("btn", "quit"),
+                    self.is_focus(("btn", "quit")) and self.sheet < 0)
+        label = {"solo": "PLAY", "host": "OPEN ROOM", "join": "JOIN"}[self.mode] if self.game_found else "FIND GAME"
+        look.button(p, self.PLAY, label, "play", self.is_hot(("btn", "play")), self.pressed == ("btn", "play"),
+                    self.is_focus(("btn", "play")) and self.sheet < 0, self.play_enabled, look.barrel_icon)
 
-    def draw_lobby(self, p, b):
+    def paint_card(self, p, r, mode, title, sub, t):
+        chosen = mode == self.mode
+        hot = self.is_hot(("card", mode)) and self.sheet < 0
+        focus = self.is_focus(("card", mode)) and self.sheet < 0
+        lift = -4 if chosen else (-2 if hot else 0)
+        r = r.translated(0, lift)
+        p.save()
+        if chosen:                                  # a warm glow under the chosen card
+            for i in range(6):
+                p.setPen(QPen(look.alpha(look.GOLD, 0.10 - i * 0.015), 2 + i * 2))
+                p.drawRect(r.adjusted(-i, -i, i, i))
+        look.panel(p, r, lit=chosen or focus, fill=0.72, hot=hot)
+        pic = QRectF(r.left() + 9, r.top() + 9, r.width() - 18, 108)
+        if self.hero is not None or not chosen:
+            self.paint_card_picture(p, r, mode, 20.0)
+        else:
+            p.fillRect(pic, QColor(6, 6, 8))           # the chosen card's drawn picture moves: it is drawn every frame
+        look.draw_text(p, title, look.heavy(18, kern=2.5), look.QColor("white") if chosen else look.TEXT,
+                       QRectF(r.left(), pic.bottom() + 12, r.width(), 26), Qt.AlignmentFlag.AlignHCenter, shadow=0.7)
+        sub_color = look.GOLD if chosen else look.DIM
+        look.draw_text(p, sub.upper(), look.ui(11, QFont.Weight.Bold, kern=2.2), sub_color,
+                       QRectF(r.left() + 8, pic.bottom() + 42, r.width() - 16, 18), Qt.AlignmentFlag.AlignHCenter)
+        if chosen:                                  # the pulsing dot between these is drawn every frame
+            dot = QPointF(r.center().x(), r.bottom() - 13)
+            look.diamond_rule(p, r.left() + 30, r.center().x() - 10, dot.y(), look.GOLD_DIM)
+            look.diamond_rule(p, r.center().x() + 10, r.right() - 30, dot.y(), look.GOLD_DIM)
+        p.restore()
+
+    def my_address(self):
+        if not hasattr(self, "_my_address"):
+            addrs = net.lan_addresses()
+            self._my_address = addrs[0] if addrs else "Shown in the room"
+        return self._my_address
+
+    def paint_card_picture(self, p, r, mode, t):
+        chosen = mode == self.mode
+        hot = self.is_hot(("card", mode)) and self.sheet < 0
+        focus = self.is_focus(("card", mode)) and self.sheet < 0
+        pic = QRectF(r.left() + 9, r.top() + 9, r.width() - 18, 108)
+        p.save()
+        if self.hero is not None:
+            (cx, cy), wf = CARD_ART[mode]
+            src = look.crop(self.hero, (cx, cy), wf, pic.width() / pic.height())
+            p.setOpacity(1.0 if chosen else 0.72 if hot or focus else 0.55)
+            p.drawPixmap(pic, self.hero, src)
+        else:
+            p.fillRect(pic, QColor(6, 6, 8))
+            p.setOpacity(1.0 if chosen else 0.8 if hot or focus else 0.62)
+            {"solo": lambda: look.paint_barrel(p, pic, t, self.barrel_img),
+             "host": lambda: look.paint_dish(p, pic, t),
+             "join": lambda: look.paint_watch(p, pic, t)}[mode]()
+        p.setOpacity(1.0)
+        g = look.QLinearGradient(pic.topLeft(), pic.bottomLeft())
+        g.setColorAt(0.55, QColor(0, 0, 0, 0))
+        g.setColorAt(1, QColor(0, 0, 0, 170))
+        p.fillRect(pic, g)
+        p.setPen(QPen(look.alpha(look.GOLD if chosen else look.GOLD_DIM, 0.9), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(pic.adjusted(0.5, 0.5, -0.5, -0.5))
+        p.restore()
+
+    def paint_photo(self, p, t, part):
+        pg = self.page_rect()
+        photo = QRectF(pg.right() - 138, pg.top() + 14, 124, 148)
+
+        def inside(q, box):
+            if self.hero is not None:
+                (cx, cy), wf = PHOTO_ART[self.mode]
+                src = look.crop(self.hero, (cx, cy), wf, box.width() / box.height())
+                q.drawPixmap(box, self.hero, src)
+            else:
+                {"solo": lambda: look.paint_barrel(q, box, t, self.barrel_img),
+                 "host": lambda: look.paint_dish(q, box, t),
+                 "join": lambda: look.paint_watch(q, box, t)}[self.mode]()
+
+        self.dossier.photo(p, photo, 4.0 if self.mode != "host" else -3.0, inside, part)
+
+    def paint_dossier(self, p, t):
+        r = self.DOSSIER
+        tab = {"solo": "FILE 007 · SOLO", "host": "FILE 007 · HOST", "join": "FILE 007 · JOIN"}[self.mode]
+        pg = self.dossier.paint_folder(p, r, tab, t)
+        ink, dim = look.PAPER_INK, look.PAPER_DIM
+        x = pg.left() + 38
+        lines = {"solo": [("OPERATION", "GoldenEye"), ("AGENT", "007"),
+                          ("STATUS", "Awaiting game file" if self.no_rom else "Ready")],
+                 "host": [("OPERATION", "Multiplayer"),
+                          ("ROOM", "Local network" if self.where_row.value == "lan" else "Online"),
+                          ("YOUR ADDRESS", self.my_address()) if self.where_row.value == "lan" else ("ORDERS", "Hand out the code")],
+                 "join": [("OPERATION", "Multiplayer"), ("ORDERS", "Join your host"), ("SEATS", "Up to four")]}[self.mode]
+        y = pg.top() + 16
+        for k, v in lines:
+            look.draw_text(p, k, look.typed(11, True, kern=2), dim, QRectF(x, y, 160, 16))
+            look.draw_text(p, v, look.fitted(v, lambda z: look.typed(z, True), 16, 148), ink, QRectF(x, y + 14, 150, 22))
+            y += 38
+        self.paint_photo(p, t, "all" if self.hero is not None else "frame")
+        stamp = {"solo": "TOP SECRET", "host": "EYES ONLY", "join": "CLASSIFIED"}[self.mode]
+        self.dossier.stamp(p, QPointF(pg.left() + 112, pg.top() + 154), stamp, -7, 19)
+        for k, row in enumerate(self.dossier_rows()):
+            self.paint_paper_row(p, self.dossier_row_rect(k), row, t)
+
+    def paint_paper_row(self, p, r, row, t):
+        ink, dim = look.PAPER_INK, look.PAPER_DIM
+        focus = self.is_focus(("row", row.key)) and self.sheet < 0 and self.view == "main"
+        hot = self.is_hot(("row", row.key)) and self.sheet < 0
+        editing = row is self.editing
+        if focus or hot or editing:
+            p.fillRect(r.adjusted(-10, -2, 4, 2), QColor(255, 250, 220, 90 if focus or editing else 50))
+            p.fillRect(QRectF(r.left() - 10, r.top() - 2, 3, r.height() + 4), look.RED)
+        look.draw_text(p, row.title.upper(), look.typed(11, True, kern=2.2), dim, QRectF(r.left(), r.top() + 2, r.width(), 16))
+        value_r = QRectF(r.left(), r.top() + 18, r.width() - (74 if row is self.server_row else 4 if isinstance(row, TextRow) else 64), 26)
+        if isinstance(row, TextRow):
+            line_y = value_r.bottom() + 1
+            p.setPen(QPen(look.alpha(ink, 0.55 if not editing else 0.9), 1, Qt.PenStyle.DotLine if not editing else Qt.PenStyle.SolidLine))
+            p.drawLine(QPointF(value_r.left(), line_y), QPointF(value_r.right(), line_y))
+            if row.text or editing:
+                shown = row.text + ("▌" if editing and self.caret_on else "")
+                # a long address or invite: smaller type, not cut off
+                look.draw_text(p, shown, look.fitted(row.text + "▌", lambda z: look.typed(z, True), 18, value_r.width(), 12), ink, value_r)
+            else:
+                look.draw_text(p, row.placeholder, look.fitted(row.placeholder, lambda z: look.typed(z, True), 18, value_r.width(), 12),
+                               look.alpha(dim, 0.75), value_r)
+            if row is self.server_row:
+                self.paint_check_button(p)
+        else:
+            look.draw_text(p, row.label, look.typed(19, True), ink, value_r)
+            if not row.locked:
+                c = r.right() - 44
+                look.arrow(p, QPointF(c, value_r.center().y()), False,
+                           look.RED if self.hover == ("row", row.key, -1) else look.alpha(ink, 0.7), 6)
+                look.arrow(p, QPointF(c + 30, value_r.center().y()), True,
+                           look.RED if self.hover == ("row", row.key, 1) else look.alpha(ink, 0.7), 6)
+        note, color = self.row_note(row)
+        nr = QRectF(r.left(), r.top() + 45, r.width() + 8, 16)
+        if look.text_width(note, look.body(12, italic=True)) > nr.width():      # a long sentence (a problem) wraps
+            look.draw_text(p, note, look.body(11, italic=True), color, QRectF(nr.left(), nr.top() - 1, nr.width(), 28), wrap=True)
+        else:
+            look.draw_text(p, note, look.body(12, italic=True), color, nr)
+
+    def row_note(self, row):
+        dim = look.PAPER_DIM
+        if row is self.server_row:
+            if "server" in self.notes:
+                return self.notes["server"]
+            if not row.text:
+                return "The default server, on Fly.io. Or type your own.", dim
+            return "Your own match server. Every player has to name the same one.", dim
+        if row is self.join_row:
+            if "join" in self.notes:
+                return self.notes["join"]
+            if not row.text.strip():
+                return "The host's room code, or their address", dim
+            try:
+                kind, code, addr = net.parse_join(row.text, self.my_server() or net.DEFAULT_SERVER)
+            except ValueError as err:
+                return str(err), look.STAMP if row is not self.editing else dim
+            if kind == "lan":
+                return f"A host on your network at {net.show_server(addr)}", dim
+            return f"Room {ge7server.show_code(code)} on {net.show_server(addr)}", dim
+        key = {self.where_row: "where"}.get(row)
+        if key and key in self.notes:
+            return self.notes[key]
+        return row.note, dim
+
+    def paint_check_button(self, p):
+        r = self.check_rect()
+        if r.isEmpty():
+            return
+        hot = self.is_hot(("btn", "check"))
+        focus = self.is_focus(("btn", "check")) and self.sheet < 0
+        busy = self.probe is not None and self.view == "main"
+        p.save()
+        p.fillRect(r, QColor(40, 30, 18, 230) if hot or focus else QColor(34, 28, 20, 200))
+        p.setPen(QPen(look.RED if focus else look.alpha(look.GOLD, 0.8), 1.2))
+        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+        label = "…" if busy else "CHECK"
+        look.draw_text(p, label, look.ui(12, QFont.Weight.Bold, kern=2), look.GOLD_HI, r, Qt.AlignmentFlag.AlignHCenter)
+        p.restore()
+
+    def paint_tile(self, p, r, s, id):
+        hot, focus = self.is_hot(id) and self.sheet < 0, self.is_focus(id) and self.sheet < 0
+        look.panel(p, r, lit=focus, fill=0.66, hot=hot)
+        look.draw_text(p, s.title.upper(), look.ui(13, QFont.Weight.Bold, kern=5), look.GOLD,
+                       QRectF(r.left() + 20, r.top() + 12, r.width() - 40, 18))
+        look.draw_text(p, s.headline(), look.heavy(23), look.QColor("white") if hot or focus else look.TEXT,
+                       QRectF(r.left() + 20, r.top() + 32, r.width() - 48, 30), shadow=0.6)
+        look.draw_text(p, s.summary(), look.body(12.5), look.DIM, QRectF(r.left() + 20, r.top() + 62, r.width() - 34, 16))
+        look.arrow(p, QPointF(r.right() - 20, r.top() + 47), True, look.GOLD_HI if hot or focus else look.GOLD_DIM, 6)
+
+    def paint_sheet(self, p, t):
+        p.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 170))
+        s = self.sheet_rect()
+        sec = self.sections[self.sheet]
+        look.panel(p, s, lit=True, fill=0.94)
+        look.draw_text(p, sec.title.upper(), look.heavy(32, kern=8), look.GOLD, QRectF(s.left(), s.top() + 22, s.width(), 40),
+                       Qt.AlignmentFlag.AlignHCenter, shadow=0.7)
+        look.diamond_rule(p, s.left() + 60, s.right() - 60, s.top() + 76)
+        for k, row in enumerate(sec.rows):
+            r = self.sheet_row_rect(k)
+            id = ("row", row.key)
+            focus, hot = self.is_focus(id), self.is_hot(id)
+            if focus or hot:
+                p.fillRect(r.adjusted(-10, 0, 10, 0), look.alpha(look.GOLD, 0.13 if focus else 0.07))
+                p.fillRect(QRectF(r.left() - 10, r.top(), 3, r.height()), look.GOLD)
+            look.draw_text(p, row.title.upper(), look.ui(16, QFont.Weight.Bold, kern=3), look.GOLD, QRectF(r.left() + 4, r.top(), 200, r.height()))
+            look.draw_text(p, row.label, look.body(19, True), look.QColor("white") if focus or hot else look.TEXT,
+                           QRectF(r.left() + 220, r.top() + 4, r.width() - 300, 26), shadow=0.6)
+            look.draw_text(p, row.note, look.body(12.5), look.DIM, QRectF(r.left() + 220, r.top() + 30, r.width() - 230, 18))
+            if not row.activate:
+                look.arrow(p, QPointF(r.right() - 50, r.center().y()), False,
+                           look.QColor("white") if self.hover == id + (-1,) else look.GOLD, 7)
+                look.arrow(p, QPointF(r.right() - 16, r.center().y()), True,
+                           look.QColor("white") if self.hover == id + (1,) else look.GOLD, 7)
+            else:
+                look.arrow(p, QPointF(r.right() - 16, r.center().y()), True, look.GOLD_HI if focus or hot else look.GOLD_DIM, 7)
+            if k + 1 < len(sec.rows):
+                p.fillRect(QRectF(r.left(), r.bottom() + 3, r.width(), 1), look.alpha(look.GOLD_DIM, 0.3))
+        look.button(p, self.sheet_done_rect(), "DONE", "plain", self.is_hot(("btn", "done")), self.pressed == ("btn", "done"),
+                    self.is_focus(("btn", "done")))
+
+    def paint_guide(self, p):
+        p.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 170))
+        g = self.GUIDE
+        look.panel(p, g, lit=True, fill=0.95)
+        look.draw_text(p, "KEYS AND BUTTONS", look.heavy(30, kern=7), look.GOLD, QRectF(g.left(), g.top() + 20, g.width(), 40),
+                       Qt.AlignmentFlag.AlignHCenter, shadow=0.7)
+        look.diamond_rule(p, g.left() + 60, g.right() - 60, g.top() + 72)
+        cols = (g.left() + 44, g.left() + 300, g.left() + 560)
+        y = g.top() + 88
+        for x, head in zip(cols, ("ACTION", "KEYBOARD AND MOUSE", "CONTROLLER")):
+            look.draw_text(p, head, look.ui(12.5, QFont.Weight.Bold, kern=3.5), look.GOLD, QRectF(x, y, 240, 18))
+        y += 26
+        for i, (action, keys, pad) in enumerate(CONTROLS):
+            r = QRectF(g.left() + 30, y + i * 31, g.width() - 60, 29)
+            if i % 2 == 0:
+                p.fillRect(r, QColor(255, 255, 255, 10))
+            look.draw_text(p, action, look.body(15, True), look.TEXT, QRectF(cols[0], r.top(), 250, 29))
+            look.draw_text(p, keys, look.body(15), look.QColor("white"), QRectF(cols[1], r.top(), 250, 29))
+            look.draw_text(p, pad, look.body(15), look.QColor("white"), QRectF(cols[2], r.top(), 220, 29))
+        foot = y + len(CONTROLS) * 31 + 14
+        look.draw_text(p, "F10 in the game rebinds every control. In the launcher: arrows or the D-pad move, Return or A chooses, "
+                          "Esc or B goes back; Command-Q (Ctrl+Q on Windows and Linux) or holding View + Menu quits.",
+                       look.body(13, italic=True), look.DIM, QRectF(g.left() + 44, foot, g.width() - 88, 44),
+                       Qt.AlignmentFlag.AlignHCenter, wrap=True)
+        look.button(p, self.guide_done_rect(), "DONE", "plain", self.is_hot(("btn", "done")), self.pressed == ("btn", "done"),
+                    self.is_focus(("btn", "done")))
+
+    # connecting --------------------------------------------------------------------------
+    def paint_connecting(self, p, t):
+        tb = self.title_small
+        tb.paint(p, 48, 30, t)
+        c = QPointF(W / 2, 290)
+        R = 140
+        p.save()
+        halo = look.QRadialGradient(c, R * 1.5)
+        halo.setColorAt(0.6, look.alpha(look.GOLD, 0.10))
+        halo.setColorAt(1, look.alpha(look.GOLD, 0))
+        p.fillRect(QRectF(c.x() - R * 1.5, c.y() - R * 1.5, R * 3, R * 3), halo)
+        path = look.QPainterPath()
+        path.addEllipse(c, R, R)
+        p.setClipPath(path)
+        p.translate(c)
+        p.rotate(math.degrees(t * 0.6))
+        p.drawImage(QRectF(-R * 1.1, -R * 1.1, R * 2.2, R * 2.2), self.barrel_img)
+        p.restore()
+        p.setPen(QPen(look.GOLD, 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(c, R, R)
+        look.corner_frame(p, QRectF(c.x() - R - 14, c.y() - R - 14, 2 * R + 28, 2 * R + 28), look.GOLD_HI, 22, 2.5)
+        dots = "." * (1 + int(t * 2) % 3)
+        stage = "CHECKING THE SERVER" if getattr(self, "connect_stage", "") == "checking" else "OPENING THE ROOM" \
+            if self.mode == "host" else "FINDING THE ROOM"
+        look.draw_text(p, stage + dots, look.heavy(30, kern=6), look.GOLD, QRectF(0, 478, W, 40), Qt.AlignmentFlag.AlignHCenter, shadow=0.8)
+        where = "your launcher (local network)" if self.lan_text else net.show_server(self.server_addr)
+        look.draw_text(p, f"on {where}", look.body(16, italic=True), look.TEXT, QRectF(0, 518, W, 24), Qt.AlignmentFlag.AlignHCenter, shadow=0.6)
+        look.button(p, QRectF(W / 2 - 90, 574, 180, 52), "CANCEL", "plain", self.is_hot(("btn", "cancel")),
+                    self.pressed == ("btn", "cancel"), self.is_focus(("btn", "cancel")))
+
+    # lobby -------------------------------------------------------------------------------
+    def paint_lobby(self, p, t):
         lob = self.lobby
         host = lob["you"] == 0
-        y = self.TOP_Y
-        if self.lan_text:
-            head, big = "LOCAL NETWORK GAME · FRIENDS JOIN WITH THIS ADDRESS", self.lan_text
-        elif lob.get("code") and (host or len(ge7server.clean_code(self.join_row.text)) == ge7server.CODE_LEN):
-            head, big = ("YOUR ROOM CODE · GIVE IT TO YOUR FRIENDS" if host else "ROOM CODE"), ge7server.show_code(lob["code"])
+        coop = bool(lob["config"].get("coop"))
+        tb = self.title_small
+        tb.paint_still(p, 48, 30 + (60 - tb.height) / 2)
+        if self.lan_room:
+            where = "LOCAL NETWORK ROOM  ·  YOUR LAUNCHER IS THE SERVER" if host else "LOCAL NETWORK ROOM"
         else:
-            head, big = "LOCAL NETWORK GAME", f"{self.server_addr[0]}"
-        self.text(p, head, din(15), DIM, QRectF(0, y, b.width(), 20), Qt.AlignmentFlag.AlignHCenter, kern=3)
-        self.text(p, big, din(44), QColor("white"), QRectF(0, y + 18, b.width(), 52), Qt.AlignmentFlag.AlignHCenter, kern=6)
-
-        # the four seats
-        w, gap = 157, 10
-        x0 = (b.width() - (4 * w + 3 * gap)) / 2
-        for i in range(4):
-            r = QRectF(x0 + i * (w + gap), y + 80, w, 84)
-            pl = lob["players"][i] if i < len(lob["players"]) else None
-            p.fillRect(r, QColor(0, 0, 0, 150) if pl else QColor(0, 0, 0, 70))
-            p.setPen(QPen(GOLD if pl and i == lob["you"] else with_alpha(GOLD_DIM, 0.8 if pl else 0.4), 1))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
-            self.text(p, f"PLAYER {i + 1}" + ("  ·  HOST" if i == 0 else ""), din(14), GOLD if pl else GOLD_DIM,
-                      QRectF(r.left() + 10, r.top() + 8, r.width() - 20, 18), Qt.AlignmentFlag.AlignLeft, kern=2, shadow=False)
-            if pl:
-                self.text(p, pl["name"], body(19, True), QColor("white"), QRectF(r.left() + 10, r.top() + 27, r.width() - 20, 26),
-                          Qt.AlignmentFlag.AlignLeft)
-                who = CHARACTERS[pl["char"]] if 0 <= pl["char"] < len(CHARACTERS) else "Any character"
-                if self.lobby["config"].get("coop"):
-                    who = "Bond"                      # a mission: everyone plays Bond
-                ping = "" if pl.get("ping") is None else f" · {pl['ping']} ms"
-                self.text(p, who + ping, body(12.5), DIM, QRectF(r.left() + 10, r.top() + 56, r.width() - 20, 18),
-                          Qt.AlignmentFlag.AlignLeft, shadow=False)
-            else:
-                unused = bool(lob["config"].get("coop")) and i >= 2      # a mission takes two players
-                self.text(p, "Not used" if unused else "Open", body(17), with_alpha(DIM, 0.35 if unused else 0.6), QRectF(r.left() + 10, r.top() + 30, r.width() - 20, 24),
-                          Qt.AlignmentFlag.AlignLeft, shadow=False)
-
+            where = "ONLINE ROOM  ·  " + net.show_server(self.server_addr).upper()
+        look.draw_text(p, where, look.ui(12.5, QFont.Weight.Bold, kern=3.5), look.GOLD, QRectF(50, 104, 580, 18), shadow=0.6)
+        self.paint_invite(p, t)
+        # the match
         rows = self.lobby_rows()
-        top = self.row_rect(0).top() - 10
-        self.draw_panel(p, QRectF(54, top, b.width() - 108, (36 if len(rows) <= 9 else 33) * len(rows) + 17))
-        what = "MISSION" if lob["config"].get("coop") else "MATCH"
-        self.text(p, what if host else what + " · THE HOST CHOOSES", din(14), DIM, QRectF(70, top - 24, 400, 18),
-                  Qt.AlignmentFlag.AlignLeft, kern=3, shadow=False)
-        self.draw_rows(p, compact=True)
-
+        what = "MISSION" if coop else "MATCH"
+        look.draw_text(p, what if host else what + "  ·  THE HOST CHOOSES", look.ui(13, QFont.Weight.Bold, kern=5), look.GOLD,
+                       QRectF(50, 146, 500, 18), shadow=0.6)
+        box = QRectF(48, 170, 552, 466)
+        look.panel(p, box, fill=0.72)
+        for k, row in enumerate(rows):
+            self.paint_lobby_row(p, self.lobby_row_rect(k), row, k + 1 < len(rows))
+        if coop:
+            mission = self.l_mission.value
+            place = MISSION_PLACE.get(mission, "")
+            y = self.lobby_row_rect(len(rows)).top() + 20
+            look.draw_text(p, f"{self.l_mission.label.upper()}  ·  {place.upper()}", look.heavy(24, kern=4), look.TEXT,
+                           QRectF(64, y, 520, 30), Qt.AlignmentFlag.AlignHCenter, shadow=0.6)
+            look.draw_text(p, "Both players are Bond. Either one can complete an objective; when one goes down,"
+                              " fire brings them back beside the other.", look.body(13.5, italic=True), look.DIM,
+                           QRectF(84, y + 36, 480, 60), Qt.AlignmentFlag.AlignHCenter, wrap=True)
+        # the seats
+        look.draw_text(p, "AGENTS", look.ui(13, QFont.Weight.Bold, kern=5), look.GOLD, QRectF(630, 146, 300, 18), shadow=0.6)
+        for i in range(4):
+            self.paint_seat(p, self.seat_rect(i), i, t)
         problem = self.start_problem()
-        note = self.lobby_note or (problem if problem else ("Ready. Press Start when everyone is in." if host else "Ready. Waiting for the host to start."))
+        note = self.lobby_note or (problem if problem else ("Ready. Press Start when everyone is in." if host
+                                                            else "Ready. Waiting for the host to start."))
         if lob["state"] != "lobby":
             note = "Match in progress."
-        self.text(p, note, body(14), GOLD if not problem and not self.lobby_note else DIM,
-                  QRectF(54, self.H - 113, b.width() - 108, 22), Qt.AlignmentFlag.AlignHCenter)
-        self.button(p, self.quit_rect(), "LEAVE", ("back",), False)
+        look.draw_text(p, note, look.body(15, True), look.GOLD if not problem and not self.lobby_note else look.TEXT,
+                       QRectF(50, 650, 620, 56), shadow=0.7, wrap=True)
+        look.diamond_rule(p, 692, 1072, 636)
+        look.button(p, self.QUIT, "LEAVE", "plain", self.is_hot(("btn", "leave")), self.pressed == ("btn", "leave"),
+                    self.is_focus(("btn", "leave")))
         if host:
-            self.button(p, self.play_rect(), "START MISSION" if self.lobby["config"].get("coop") else "START MATCH",
-                        ("play",), True, problem is None)
+            look.button(p, self.PLAY, "START MISSION" if coop else "START MATCH", "play", self.is_hot(("btn", "play")),
+                        self.pressed == ("btn", "play"), self.is_focus(("btn", "play")), problem is None, look.barrel_icon, t)
         else:
-            self.button(p, self.play_rect(), "WAITING FOR HOST", ("play",), False, False)
+            look.button(p, self.PLAY, "WAITING", "play", False, False, False, False, None, t)
 
-    def text(self, p, s, font, color, r, align, shadow=True, kern=0.0):
-        if kern:
-            font = QFont(font)
-            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, kern)
-        p.setFont(font)
-        flags = align | Qt.AlignmentFlag.AlignTop
-        if "\n" not in s:
-            s = QFontMetricsF(font).elidedText(s, Qt.TextElideMode.ElideRight, r.width())
-        if shadow:
-            p.setPen(QColor(0, 0, 0, 220))
-            p.drawText(r.translated(0, 1.5), int(flags), s)
-        p.setPen(color)
-        p.drawText(r, int(flags), s)
-
-    def brackets(self, p, r, length, width, color):
-        pen = QPen(color, width)
-        pen.setCapStyle(Qt.PenCapStyle.SquareCap)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        x0, y0, x1, y1 = r.left(), r.top(), r.right(), r.bottom()
-        for pts in (((x0, y0 + length), (x0, y0), (x0 + length, y0)), ((x1 - length, y0), (x1, y0), (x1, y0 + length)),
-                    ((x1, y1 - length), (x1, y1), (x1 - length, y1)), ((x0 + length, y1), (x0, y1), (x0, y1 - length))):
-            path = QPainterPath(QPointF(*pts[0]))
-            path.lineTo(QPointF(*pts[1]))
-            path.lineTo(QPointF(*pts[2]))
-            p.drawPath(path)
-
-    def button(self, p, r, title, code, primary, enabled=True):
-        hot = enabled and self.hover == code
-        down = enabled and self.pressed == code
-        fill = (with_alpha(GOLD, 0.50) if down else with_alpha(GOLD, 0.32) if hot
-                else with_alpha(GOLD_DIM, 0.42) if primary and enabled else QColor(0, 0, 0, 150))
-        p.fillRect(r, fill)
-        line = GOLD if enabled and (primary or hot) else GOLD_DIM
-        p.setPen(QPen(line, 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
-        self.brackets(p, r.adjusted(-4, -4, 4, 4), 10, 2, line)
-        color = with_alpha(DIM, 0.75) if not enabled else QColor("white") if hot or primary else TEXT
-        size = 28 if len(title) < 12 else 22
-        self.text(p, title, din(size), color, r.adjusted(0, (r.height() - size - 6) / 2, 0, 0), Qt.AlignmentFlag.AlignHCenter, kern=4)
-
-    def section_tile(self, p, r, s, code, focused):
-        hot = self.hover == code
-        p.fillRect(r, with_alpha(GOLD, 0.20) if hot or focused else QColor(0, 0, 0, 140))
-        p.setPen(QPen(GOLD if hot or focused else with_alpha(GOLD_DIM, 0.8), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
-        p.fillRect(QRectF(r.left(), r.top(), 3, r.height()), GOLD)
-        self.text(p, s.title.upper(), din(24), GOLD, QRectF(r.left() + 16, r.top() + 8, r.width() - 30, 28), Qt.AlignmentFlag.AlignLeft, kern=3)
-        summary = s.summary() if s.summary else " · ".join(row.label for row in s.rows)
-        self.text(p, summary, body(13), DIM, QRectF(r.left() + 16, r.top() + 37, r.width() - 30, 18), Qt.AlignmentFlag.AlignLeft, shadow=False)
-
-    def draw_arrow(self, p, r, right, lit):
-        x0, x1, y0, y1, ym = r.left() + 10, r.right() - 10, r.top() + 8, r.bottom() - 8, r.center().y()
-        path = QPainterPath()
-        if right:
-            path.moveTo(x0, y0)
-            path.lineTo(x1, ym)
-            path.lineTo(x0, y1)
-        else:
-            path.moveTo(x1, y0)
-            path.lineTo(x0, ym)
-            path.lineTo(x1, y1)
-        path.closeSubpath()
-        p.fillPath(path, QColor("white") if lit else GOLD)
-
-    def draw_rows(self, p, compact=False):
-        for k, row in enumerate(self.rows):
-            r = self.row_rect(k)
-            focused = k == self.focus
-            if focused:
-                p.fillRect(r.adjusted(-8, 0, 8, 0), with_alpha(GOLD, 0.12))
-                p.fillRect(QRectF(r.left() - 8, r.top(), 3, r.height()), GOLD)
-            v = self.value_rect(k)
-            if compact:
-                self.text(p, row.title.upper(), din(18), GOLD if not row.locked else GOLD_DIM, QRectF(r.left() + 6, r.top() + 6, 190, 22),
-                          Qt.AlignmentFlag.AlignLeft, kern=2)
-                self.text(p, row.label, body(17, True), TEXT, QRectF(v.left(), r.top() + 5, v.width(), 24),
-                          Qt.AlignmentFlag.AlignLeft)
-            else:
-                self.text(p, row.title.upper(), din(23), GOLD, QRectF(r.left() + 6, r.top() + 14, 190, 28), Qt.AlignmentFlag.AlignLeft, kern=2)
-                if isinstance(row, TextRow):
-                    editing = row is self.editing
-                    box = QRectF(v.left() - 8, r.top() + 5, v.width() + 78, 28)
-                    p.fillRect(box, QColor(0, 0, 0, 170))
-                    p.setPen(QPen(GOLD if editing else with_alpha(GOLD_DIM, 0.9), 1))
-                    p.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5))
-                    shown = row.text + ("|" if editing and self.caret_on else "")
-                    self.text(p, shown if (row.text or editing) else "Click to type", body(18, True),
-                              QColor("white") if row.text or editing else with_alpha(DIM, 0.7),
-                              QRectF(box.left() + 8, box.top() + 3, box.width() - 16, 24), Qt.AlignmentFlag.AlignLeft, shadow=False)
-                else:
-                    self.text(p, row.label, body(19, True), QColor("white") if self.hover and self.hover[:2] == ("row", k) else TEXT,
-                              QRectF(v.left(), r.top() + 7, v.width(), 26), Qt.AlignmentFlag.AlignLeft)
-                self.text(p, row.note, body(12.5), DIM, QRectF(v.left(), r.top() + 35, v.width() + 70, 18), Qt.AlignmentFlag.AlignLeft, shadow=False)
-            if not row.activate and not isinstance(row, TextRow) and not row.locked:
-                self.draw_arrow(p, self.arrow_rect(k, False), False, self.hover == ("row", k, -1))
-                self.draw_arrow(p, self.arrow_rect(k, True), True, self.hover == ("row", k, 1))
-            if k + 1 < len(self.rows) and not compact:
-                p.fillRect(QRectF(r.left(), r.bottom() + self.ROW_GAP / 2, r.width(), 1), with_alpha(GOLD_DIM, 0.30))
-
-    def draw_panel(self, p, r):
-        p.fillRect(r, QColor(0, 0, 0, 150))
-        p.setPen(QPen(with_alpha(GOLD_DIM, 0.8), 1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
-        self.brackets(p, r.adjusted(-5, -5, 5, 5), 18, 2.5, GOLD)
-
-    def cover(self, p, img, r, opacity, focus=(0.5, 0.5)):
-        """Draw `img` filling `r`, cropped around `focus` (fractions of the image)."""
-        s = img.size()
-        sc = max(r.width() / s.width(), r.height() / s.height())
-        w, h = r.width() / sc, r.height() / sc
-        x = min(max(s.width() * focus[0] - w / 2, 0), s.width() - w)
-        y = min(max(s.height() * focus[1] - h / 2, 0), s.height() - h)
-        p.setOpacity(opacity)
-        p.drawPixmap(r, img, QRectF(x, y, w, h))
-        p.setOpacity(1)
-
-    def draw_banner(self, p, br):
+    def paint_invite(self, p, t):
+        r = self.INVITE
+        lob = self.lobby
+        host = lob["you"] == 0
         p.save()
-        p.setClipRect(br)
-        p.fillRect(br, QColor("black"))
-        if self.hero:
-            # the game's key art across the banner: the part with the two faces and the gun, set to the
-            # right so the logo has the darkened left side to itself
-            iw, ih = self.hero.width(), self.hero.height()
-            sw = ART_BANNER[2] * iw
-            src = QRectF(ART_BANNER[0] * iw, ART_BANNER[1] * ih, sw, sw * br.height() / br.width())
-            p.drawPixmap(br, self.hero, src)
-            g = QLinearGradient(0, 0, br.width(), 0)
-            for stop, a in ((0, 0.96), (0.34, 0.88), (0.50, 0.40), (0.64, 0.0), (1, 0.0)):
-                g.setColorAt(stop, QColor.fromRgbF(0, 0, 0, a))
-            p.fillRect(br, g)
-            fade = QLinearGradient(0, br.height() - 44, 0, br.height())
-            fade.setColorAt(0, QColor(0, 0, 0, 0))
-            fade.setColorAt(1, QColor(0, 0, 0, 200))
-            p.fillRect(QRectF(0, br.height() - 44, br.width(), 44), fade)
-            if self.logo:
-                lw = 344.0
-                lh = lw * self.logo.height() / self.logo.width()
-                p.drawPixmap(QRectF(28, 38, lw, lh), self.logo, QRectF(self.logo.rect()))
-                sub_y = 38 + lh + 16
-            else:
-                self.text(p, "GOLDENEYE", din(60), QColor("white"), QRectF(36, 34, 400, 70), Qt.AlignmentFlag.AlignLeft, kern=7)
-                sub_y = 112
-            self.text(p, "PC PORT  ·  NETWORK PLAY EDITION", din(15), TEXT, QRectF(34, sub_y, 420, 20),
-                      Qt.AlignmentFlag.AlignLeft, kern=3.5)
-            p.restore()
-            p.fillRect(QRectF(0, self.BANNER, br.width(), 1.5), GOLD_DIM)
-            return
-        # a rifled barrel seen from inside, drawn by code: spiral grooves running out from a bright bore
-        c = QPointF(br.width() - 170, br.height() / 2 + 2)
-        wall = QRadialGradient(c, 330)
-        wall.setColorAt(0.0, QColor(96, 98, 106))
-        wall.setColorAt(0.35, QColor(40, 41, 46))
-        wall.setColorAt(1.0, QColor(0, 0, 0))
-        p.fillRect(br, wall)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for i in range(8):
-            path = QPainterPath()
-            a0 = i * (2 * math.pi / 8)
-            for s in range(0, 81):
-                t = s / 80.0
-                rad = 50 + t * 330
-                ang = a0 + t * 1.15
-                pt = QPointF(c.x() + rad * math.cos(ang), c.y() + rad * math.sin(ang))
-                if s == 0:
-                    path.moveTo(pt)
-                else:
-                    path.lineTo(pt)
-            pen = QPen(QColor(0, 0, 0, 165), 26)
-            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-            p.setPen(pen)
-            p.drawPath(path)
-            p.setPen(QPen(QColor(150, 152, 160, 40), 1.5))
-            p.drawPath(path.translated(-9, 9))
-        bore = QRadialGradient(QPointF(c.x() - 8, c.y() - 8), 60)
-        bore.setColorAt(0.0, QColor(255, 255, 255))
-        bore.setColorAt(1.0, QColor(214, 214, 208))
-        p.setBrush(bore)
-        p.setPen(QPen(QColor(0, 0, 0), 5))
-        p.drawEllipse(c, 46, 46)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        g = QLinearGradient(0, 0, br.width(), 0)
-        for stop, a in ((0, 0.96), (0.42, 0.82), (0.70, 0.20), (1, 0.0)):
-            g.setColorAt(stop, QColor.fromRgbF(0, 0, 0, a))
-        p.fillRect(br, g)
-        self.text(p, "GOLDENEYE", din(74), QColor("white"), QRectF(36, 24, 520, 84), Qt.AlignmentFlag.AlignLeft, kern=9)
-        self.text(p, "007", din(74), GOLD, QRectF(36 + self._width("GOLDENEYE", din(74), 9) + 22, 24, 200, 84), Qt.AlignmentFlag.AlignLeft, kern=9)
-        self.text(p, "PC PORT  ·  NETWORK PLAY EDITION", din(16), TEXT, QRectF(40, 120, 520, 22), Qt.AlignmentFlag.AlignLeft, kern=3.5)
+        for i in range(6):
+            p.fillRect(r.adjusted(-i + 5, -i + 8, i + 5, i + 8), QColor(0, 0, 0, 16))
+        g = look.QLinearGradient(r.topLeft(), r.bottomRight())
+        g.setColorAt(0, QColor(238, 224, 186))
+        g.setColorAt(1, look.MANILA)
+        p.fillRect(r, g)
+        p.setOpacity(0.16)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+        p.drawTiledPixmap(r, self.dossier.paper)
         p.restore()
-        p.fillRect(QRectF(0, self.BANNER, br.width(), 1.5), GOLD_DIM)
+        p.setPen(QPen(look.MANILA_EDGE, 1))
+        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+        x = r.left() + 22
+        if self.lan_room:
+            head = "JOIN WITH THIS ADDRESS" if host else "THE HOST'S ADDRESS"
+            big = self.lan_text.split(" or ")[0] if host else net.show_server(self.server_addr)
+            sub = ("or " + self.lan_text.split(" or ")[1]) if host and " or " in self.lan_text else "Join a Game, then this address"
+        else:
+            head = "YOUR ROOM CODE" if host else "ROOM CODE"
+            big = ge7server.show_code(lob["code"])
+            sub = ("on the default server" if net.is_default(self.server_addr)
+                   else f"@ {net.show_server(self.server_addr)}")
+        look.draw_text(p, head, look.typed(11.5, True, kern=2.2), look.PAPER_DIM, QRectF(x, r.top() + 12, r.width() - 160, 16))
+        size, kern = 46, 7.0
+        while look.text_width(big, look.heavy(size, kern=kern)) > r.width() - 160 and size > 20:
+            size, kern = size - 2, max(1.0, kern - 0.6)
+        look.draw_text(p, big, look.heavy(size, kern=kern), look.PAPER_INK, QRectF(x, r.top() + 28, r.width() - 150, 54))
+        look.draw_text(p, sub, look.typed(13, True), look.PAPER_DIM, QRectF(x, r.top() + 86, r.width() - 150, 20))
+        self.dossier.stamp(p, QPointF(r.right() - 66, r.top() + 36), "OPEN" if lob["state"] == "lobby" else "IN PLAY", 8, 15)
+        cr = self.copy_rect()
+        hot, focus = self.is_hot(("btn", "copy")), self.is_focus(("btn", "copy"))
+        p.fillRect(cr, QColor(40, 30, 18, 235) if hot or focus else QColor(30, 24, 16, 215))
+        p.setPen(QPen(look.RED if focus else look.alpha(look.GOLD, 0.8), 1.2))
+        p.drawRect(cr.adjusted(0.5, 0.5, -0.5, -0.5))
+        copied = self.now() - self.copied_at < 1.6
+        look.draw_text(p, "COPIED" if copied else "COPY", look.ui(13, QFont.Weight.Bold, kern=3), look.GOLD_HI, cr,
+                       Qt.AlignmentFlag.AlignHCenter)
 
-    def _width(self, s, font, kern):
-        font = QFont(font)
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, kern)
-        return QFontMetricsF(font).horizontalAdvance(s)
+    def paint_lobby_row(self, p, r, row, rule):
+        id = ("row", row.key)
+        focus, hot = self.is_focus(id), self.is_hot(id)
+        if (focus or hot) and not row.locked:
+            p.fillRect(r.adjusted(-8, 0, 8, 0), look.alpha(look.GOLD, 0.13 if focus else 0.07))
+            p.fillRect(QRectF(r.left() - 8, r.top(), 3, r.height()), look.GOLD)
+        look.draw_text(p, row.title.upper(), look.ui(14, QFont.Weight.Bold, kern=2.5),
+                       look.GOLD if not row.locked else look.GOLD_DIM, QRectF(r.left() + 4, r.top(), 170, r.height()))
+        vr = QRectF(r.left() + 176, r.top(), r.width() - 250, r.height())
+        fm_label = row.label
+        look.draw_text(p, fm_label, look.body(17, True), look.QColor("white") if focus or hot else look.TEXT, vr, shadow=0.6)
+        lw = look.text_width(fm_label, look.body(17, True))
+        if row.note and lw + 20 < vr.width():
+            look.draw_text(p, row.note, look.body(12.5), look.DIM, QRectF(vr.left() + lw + 14, r.top() + 1, vr.width() - lw - 14, r.height()))
+        if not row.locked:
+            look.arrow(p, QPointF(r.right() - 50, r.center().y()), False,
+                       look.QColor("white") if self.hover == id + (-1,) else look.GOLD, 6)
+            look.arrow(p, QPointF(r.right() - 18, r.center().y()), True,
+                       look.QColor("white") if self.hover == id + (1,) else look.GOLD, 6)
+        if rule:
+            p.fillRect(QRectF(r.left(), r.bottom() + 1.5, r.width(), 1), look.alpha(look.GOLD_DIM, 0.28))
+
+    def paint_seat(self, p, r, i, t):
+        lob = self.lobby
+        players = lob["players"]
+        pl = players[i] if i < len(players) else None
+        coop = bool(lob["config"].get("coop"))
+        unused = coop and i >= 2
+        me = pl is not None and i == lob["you"]
+        p.save()
+        if pl is None:
+            p.setOpacity(0.45 if unused else 0.8)
+        look.panel(p, r, lit=me, fill=0.70 if pl else 0.35)
+        photo = QRectF(r.left() + 12, r.top() + 12, 80, 80)
+        pix = None
+        if pl:
+            char = 0 if coop else pl.get("char", -1)          # a co-op mission: both players are Bond
+            pix = self.photos.get(ge7photos.photo_for(char))
+        if pix is not None:
+            look.agent_photo(p, photo, pix, me)
+        else:
+            seat_colors = [QColor(150, 40, 36), QColor(40, 80, 150), QColor(40, 120, 60), QColor(150, 120, 30)]
+            look.agent_silhouette(p, photo, QColor(10, 10, 12) if pl else QColor(30, 30, 34),
+                                  seat_colors[i] if pl else QColor(40, 40, 44))
+        p.setPen(QPen(look.alpha(look.GOLD if me else look.GOLD_DIM, 0.9), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(photo.adjusted(0.5, 0.5, -0.5, -0.5))
+        x = photo.right() + 16
+        tag = f"PLAYER {i + 1}" + ("  ·  HOST" if i == 0 else "") + ("  ·  YOU" if me else "")
+        look.draw_text(p, tag, look.ui(12, QFont.Weight.Bold, kern=3), look.GOLD if pl else look.GOLD_DIM,
+                       QRectF(x, r.top() + 12, r.width() - (x - r.left()) - 70, 16))
+        if pl:
+            look.draw_text(p, pl["name"], look.heavy(24, kern=1), look.QColor("white"), QRectF(x, r.top() + 30, r.width() - (x - r.left()) - 16, 32), shadow=0.6)
+            who = "Bond" if coop else (CHARACTERS[pl["char"]] if 0 <= pl["char"] < len(CHARACTERS) else "Any character")
+            hc = HANDICAPS[pl["handicap"]] if 0 <= pl.get("handicap", 5) < len(HANDICAPS) else "Normal"
+            extra = "" if coop or hc == "Normal" else f"  ·  health {hc}"
+            look.draw_text(p, who + extra, look.body(14), look.DIM, QRectF(x, r.top() + 64, r.width() - (x - r.left()) - 90, 20))
+            ms = pl.get("ping")
+            look.signal_bars(p, QRectF(r.right() - 64, r.top() + 14, 22, 14), ms)
+            look.draw_text(p, "—" if ms is None else f"{ms} ms", look.ui(12, QFont.Weight.Bold, kern=1), look.DIM,
+                           QRectF(r.right() - 120, r.top() + 64, 104, 20), Qt.AlignmentFlag.AlignRight)
+        else:
+            look.draw_text(p, "NOT USED" if unused else "OPEN SEAT", look.heavy(20, kern=4), look.alpha(look.DIM, 0.7),
+                           QRectF(x, r.top() + 34, r.width() - 120, 30))
+            if not unused:
+                look.draw_text(p, "waiting for a player", look.body(13, italic=True),
+                               look.alpha(look.DIM, 0.75), QRectF(x, r.top() + 64, 240, 18))
+        p.restore()
+
+    # footer ------------------------------------------------------------------------------
+    def paint_footer(self, p):
+        if self.view == "lobby":
+            hints = ("Arrows choose  ·  Return changes  ·  P starts  ·  Esc leaves the room" if self.lobby and self.lobby["you"] == 0
+                     else "Arrows choose  ·  Return changes  ·  Esc leaves the room")
+        elif self.guide:
+            hints = "Esc closes"
+        elif self.view == "connecting":
+            hints = "Esc cancels"
+        elif self.sheet >= 0:
+            hints = "Arrows choose  ·  Left and Right change  ·  Esc closes"
+        else:
+            hints = "Click a card or a tile  ·  arrows move  ·  Return chooses  ·  P plays  ·  Esc quits"
+        if self.pad.connected():
+            hints += "   ·   Controller: A chooses, B back, hold View + Menu to quit"
+        look.draw_text(p, hints, look.body(13), look.alpha(look.DIM, 0.85), QRectF(50, 722, 760, 22), shadow=0.6)
+        ident = "NETWORK PLAY  ·  " + (build_identity(self.exe).upper() if self.exe.exists() else "NO GAME")
+        look.draw_text(p, ident, look.ui(10.5, QFont.Weight.Bold, kern=3.5), look.alpha(look.DIM, 0.7),
+                       QRectF(700, 722, 372, 22), Qt.AlignmentFlag.AlignRight)
 
 
 def dark_title_bar(window):
@@ -1489,20 +1900,59 @@ def dark_title_bar(window):
         pass
 
 
+def launcher_settings():
+    """Where the launcher remembers a game folder it was shown (Find Game), outside any game folder."""
+    from PySide6.QtCore import QSettings
+    return QSettings("Joshspeakman", "GoldenEye Launcher")
+
+
+def usual_places() -> list[Path]:
+    home = Path.home()
+    if IS_WIN:      # the installer's default (tools_pc/installer/ge007_setup.py)
+        return [Path(os.environ.get("LOCALAPPDATA") or home) / "Programs" / "GoldenEye 007"]
+    return [home / "Games" / "GoldenEye 007 Netplay", home / "Games" / "GoldenEye 007"]
+
+
 def game_root() -> Path:
+    """The game folder: beside the launcher (Windows: the same folder; macOS: GoldenEye Launcher.app sits in
+    it, three folders above the frozen program), else the folder chosen with Find Game, else where installs
+    usually are. A launcher with no game anywhere returns its own folder, and offers Find Game."""
     env = os.environ.get("GE007_DIR")
     if env:
         return Path(env)
     here = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else HERE
-    # Windows: beside the program. macOS: the launcher is "GoldenEye Launcher.app" in the game folder, so the
-    # frozen program is three folders down (.app/Contents/MacOS).
     for folder in (here, *list(here.parents)[:4]):
+        if (folder / GAME_EXE).exists():
+            return folder
+    try:
+        saved = str(launcher_settings().value("game_folder", "") or "")
+    except Exception:
+        saved = ""
+    for folder in ([Path(saved)] if saved else []) + usual_places():
         if (folder / GAME_EXE).exists():
             return folder
     return here
 
 
+def fake_lobby(view: LaunchView, want: str):
+    """A room as the server would describe it, for rendering the lobby screens."""
+    view.server_addr = ("myserver.fly.dev", 2360) if want == "lobby-server" else net.DEFAULT_SERVER
+    view.lan_text = "192.168.1.20 or 10.0.0.5" if want == "lobby-lan" else ""
+    view.lan_room = want in ("lobby-lan", "lobby-lan-guest")
+    if want == "lobby-lan-guest":
+        view.server_addr = ("192.168.1.20", 2360)
+    coop = want == "lobby-coop"
+    view.mode = "join" if want in ("lobby-guest", "lobby-lan-guest") else "host"
+    players = [{"name": "the maintainer", "char": 0, "handicap": 5, "ping": 12},
+               {"name": "Sam", "char": 10, "handicap": 7, "ping": 48},
+               {"name": "Alex", "char": -1, "handicap": 5, "ping": 141}][:2 if coop else 3]
+    cfg = dict(ge7server.DEFAULT_CONFIG, coop=1 if coop else 0, mission=36 if coop else 33)
+    view.lobby_message({"t": "lobby", "code": "K7QM4X", "you": 1 if want in ("lobby-guest", "lobby-lan-guest") else 0, "state": "lobby",
+                        "result": None, "players": players, "config": cfg})
+
+
 def main():
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("GoldenEye 007")
     try:
@@ -1510,30 +1960,49 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Joshspeakman.GoldenEye007Launcher")
     except (AttributeError, OSError):
         pass
-    view = LaunchView(game_root())
     shot = os.environ.get("GE007_LAUNCHER_SHOT")
-    if shot and not os.environ.get("GE007_LAUNCHER_AUTO"):   # development: the window as an image
-        want = os.environ.get("GE007_LAUNCHER_VIEW", "")
-        if want.startswith("section:"):
-            view.open = next((i for i, s in enumerate(view.sections) if s.title.lower() == want[8:].lower()), -1)
-            view.focus = 0
-        elif want in ("host", "join"):
-            view.mode_row.select(want)
-            view.refresh_ready()
-        elif want.startswith("lobby"):
-            view.server_addr = ("203.0.113.7", 2360)
-            view.lan_text = "192.168.1.20" if want == "lobby-lan" else ""
-            view.lobby_message({"t": "lobby", "code": "K7QM4X", "you": 0 if want != "lobby-guest" else 1, "state": "lobby", "result": None,
-                                "players": [{"name": "the maintainer", "char": 0, "handicap": 5, "ping": 12},
-                                            {"name": "Sam", "char": 10, "handicap": 5, "ping": 48},
-                                            {"name": "Alex", "char": -1, "handicap": 5, "ping": 61}][:2 if want == "lobby-coop" else 3],
-                                "config": dict(ge7server.DEFAULT_CONFIG, coop=1 if want == "lobby-coop" else 0)})
-            view.link = None
-        QTimer.singleShot(500, lambda: (view.grab().save(shot), app.quit()))
     auto = os.environ.get("GE007_LAUNCHER_AUTO")
-    if auto:                                             # development: host or join without a hand on the mouse
+    fixed = float(os.environ.get("GE007_LAUNCHER_TIME", "1.1")) if shot and not auto else None
+    view = LaunchView(game_root(), fixed)
+    if shot and not auto:                               # tests: one screen as an image, then quit
+        want = os.environ.get("GE007_LAUNCHER_VIEW", "main")
+        if want.startswith("section:"):
+            view.sheet = next((i for i, s in enumerate(view.sections) if s.title.lower() == want[8:].lower()), -1)
+            if view.sheet >= 0:
+                view.focus = ("row", view.sections[view.sheet].rows[0].key)
+        elif want in ("host", "join", "solo"):
+            view.choose_mode(want)
+            view.focus = ("card", want)
+        elif want == "host-server":
+            view.choose_mode("host")
+            view.server_row.text = "myserver.fly.dev"
+            view.notes["server"] = ("myserver.fly.dev is ready: 38 ms there and back.", QColor(30, 110, 40))
+            view.focus = ("btn", "check")
+        elif want == "join-error":
+            view.choose_mode("join")
+            view.join_row.text = "K7Q-M4X @ myserver.fly.dev"
+            view.notes["join"] = ("No server answers to the name myserver.fly.dev. Check the spelling.", look.STAMP)
+            view.focus = ("row", "join")
+        elif want == "connecting":
+            view.choose_mode("host")
+            view.view, view.connect_stage = "connecting", "checking"
+            view.focus = ("btn", "cancel")
+        elif want.startswith("lobby"):
+            fake_lobby(view, want)
+        elif want == "keys":
+            view.sheet = 1
+            view.open_guide()
+        img = QPixmap(round(W * 2), round(H * 2))
+        img.setDevicePixelRatio(2.0)
+        img.fill(Qt.GlobalColor.black)
+        painter = QPainter(img)
+        view.paint(painter)
+        painter.end()
+        img.save(shot)
+        return 0
+    if auto:                                            # tests: host or join without a hand on the mouse
         kind, _, arg = auto.partition(":")
-        view.mode_row.select(kind)
+        view.choose_mode(kind)
         if kind == "host":
             view.where_row.select(arg or "lan")
         else:
@@ -1554,10 +2023,26 @@ def main():
                 view.start_pressed()
 
         QTimer.singleShot(300, view.play)
-        driver = QTimer(view)
-        driver.setInterval(700)
+        driver = QTimer(view, interval=700)
         driver.timeout.connect(drive)
         driver.start()
+    # quitting from the keyboard: Command-Q (the app menu's Quit) on macOS, Ctrl+Q elsewhere
+    quit_action = QAction("Quit GoldenEye Launcher", view)
+    quit_action.setShortcut(QKeySequence.StandardKey.Quit if IS_MAC else QKeySequence("Ctrl+Q"))
+    quit_action.setMenuRole(QAction.MenuRole.QuitRole)
+    quit_action.triggered.connect(view.close)
+    view.addAction(quit_action)
+    if IS_MAC:
+        bar = QMenuBar()
+        bar.addMenu("File").addAction(quit_action)
+        view._menubar = bar
+    # a stop request from outside (a test harness, a logout) closes the launcher as Quit does
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: QTimer.singleShot(0, view.close if not view.process else app.quit))
+    wake = QTimer(view, interval=250)          # lets Python run the handler while Qt waits for events
+    wake.timeout.connect(lambda: None)
+    wake.start()
     dark_title_bar(view)
     view.show()
     return app.exec()

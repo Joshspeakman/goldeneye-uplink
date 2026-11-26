@@ -1,16 +1,17 @@
-"""Freeze the launcher into "GoldenEye Launcher.exe" (Windows).
+"""Freeze the launcher into "GoldenEye Launcher.exe" (Windows), "GoldenEye Launcher" (Linux) or the .app (macOS).
 
 Run with a Python that has PySide6, PyInstaller and Pillow:
 
     python tools_pc/launcher/build_launcher.py --out <folder>
 
-The result is <folder>/GoldenEye Launcher.exe and <folder>/launcher-files/. Copy both next to
-ge007.x86_64.exe. Nothing from the game is bundled. The icon is drawn here, unless --icon-image names the
+The result is <folder>/GoldenEye Launcher.exe (no extension on Linux) and <folder>/launcher-files/. Copy both
+next to the game program. Nothing from the game is bundled. The icon is drawn here, unless --icon-image names the
 key art (the launcher's art/hero.jpg): then the same square the window icon uses is put on the exe.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -59,6 +60,7 @@ def main():
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
                     "--name", NAME, "--icon", str(icon), "--contents-directory", "launcher-files",
                     "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server",
+                    "--add-data", f"{HERE / 'fonts'}{os.pathsep}fonts",
                     "--exclude-module", "tkinter", "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
                     "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work),
                     str(HERE / "ge007_launcher.py")], check=True)
@@ -75,15 +77,16 @@ def main():
         elif target.exists():
             target.unlink()
     out.mkdir(parents=True, exist_ok=True)
-    for item in (out / f"{NAME}.exe", out / "launcher-files"):
+    program = NAME + (".exe" if os.name == "nt" else "")        # Linux: the same folder layout, no extension
+    for item in (out / program, out / "launcher-files"):
         if item.is_dir():
             shutil.rmtree(item)
         elif item.exists():
             item.unlink()
-    shutil.copy2(built / f"{NAME}.exe", out / f"{NAME}.exe")
-    shutil.copytree(built / "launcher-files", out / "launcher-files")
+    shutil.copy2(built / program, out / program)
+    shutil.copytree(built / "launcher-files", out / "launcher-files", symlinks=True)
     size = sum(f.stat().st_size for f in (out / "launcher-files").rglob("*") if f.is_file()) / 1e6
-    print(f"built {out / (NAME + '.exe')} (+ launcher-files, {size:.0f} MB)")
+    print(f"built {out / program} (+ launcher-files, {size:.0f} MB)")
 
 
 def build_mac(out: Path, work: Path, image: Path | None):
@@ -98,6 +101,7 @@ def build_mac(out: Path, work: Path, image: Path | None):
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
                     "--name", NAME, "--icon", str(icns), "--osx-bundle-identifier", "io.github.joshspeakman.ge007launcher",
                     "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server",
+                    "--add-data", f"{HERE / 'fonts'}{os.pathsep}fonts",
                     "--exclude-module", "tkinter", "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
                     "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work),
                     str(HERE / "ge007_launcher.py")], check=True)
