@@ -547,6 +547,27 @@ def paint_watch(p: QPainter, r: QRectF, t: float):
     p.restore()
 
 
+def agent_photo(p: QPainter, r: QRectF, pix: QPixmap, lit: bool):
+    """One of the game's character photos (grey) in a seat: the top square of it, a warm cast, a shade at the
+    foot and a sheen, as a print in a frame."""
+    p.save()
+    p.setClipRect(r)
+    side = min(pix.width(), pix.height())
+    p.drawPixmap(r, pix, QRectF((pix.width() - side) / 2, 0, side, side))
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Multiply)
+    p.fillRect(r, QColor(255, 236, 205) if lit else QColor(236, 228, 214))
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+    foot = QLinearGradient(r.topLeft(), r.bottomLeft())
+    foot.setColorAt(0.6, QColor(0, 0, 0, 0))
+    foot.setColorAt(1, QColor(0, 0, 0, 110))
+    p.fillRect(r, foot)
+    sheen = QLinearGradient(r.topLeft(), r.bottomRight())
+    sheen.setColorAt(0, QColor(255, 255, 255, 40))
+    sheen.setColorAt(0.45, QColor(255, 255, 255, 0))
+    p.fillRect(r, sheen)
+    p.restore()
+
+
 def agent_silhouette(p: QPainter, r: QRectF, color: QColor, back: QColor):
     """Head and shoulders, for a seat with nobody's picture."""
     p.save()

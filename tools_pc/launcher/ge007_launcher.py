@@ -63,6 +63,7 @@ from ge7data import (AIMS, ASPECTS, CHARACTERS, CONTROLS, DIFFICULTIES, HANDICAP
                      SCENARIOS, STAGES, US_ROM_SHA1, WEAPONS, Ini, Row, Section, TextRow, build_identity, nearest,
                      sha16)
 from ge7pad import Pad  # noqa: E402
+import ge7photos  # noqa: E402
 
 IS_WIN, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
 GAME_EXE = "ge007.x86_64.exe" if IS_WIN else ("ge007.aarch64" if IS_MAC else "ge007.x86_64")
@@ -135,6 +136,9 @@ class LaunchView(QWidget):
         self.load_art()
         if not (self.hero and self.logo) and not os.environ.get("GE007_LAUNCHER_NO_ART_FETCH"):
             self.fetch_art()
+        self.photos = {}                     # the game's character photos, decoded from the player's game file
+        self.photo_state = "idle"
+        self.load_photos(wait=fixed_time is not None)
 
         p = self.prefs
         self.mode = p.get("mode", "solo") if p.get("mode") in ("solo", "host", "join") else "solo"
@@ -194,6 +198,9 @@ class LaunchView(QWidget):
         super().changeEvent(e)
 
     def _tick(self):
+        if self.photo_state == "ready":
+            self.photo_state = "done"
+            self.load_photos()
         if self.art_state == "ready":             # the download thread finished: show what it brought
             self.art_state = "done"
             self.load_art()
@@ -405,6 +412,39 @@ class LaunchView(QWidget):
             self.art_state = "ready"
 
         threading.Thread(target=work, name="artwork", daemon=True).start()
+
+    def load_photos(self, wait=False):
+        """The photos the game's own character select shows (ge7photos.py): decoded once from the player's game
+        file into art/agents, on a background thread; the seats draw a silhouette until they are there."""
+        folder = self.art_dir / "agents"
+        found = {}
+        for n in range(ge7photos.PHOTOS):
+            path = folder / f"photo-{n:02d}.png"
+            if path.exists():
+                pix = QPixmap(str(path))
+                if not pix.isNull():
+                    found[n] = pix
+        self.photos = found
+        if len(found) == ge7photos.PHOTOS or self.photo_state not in ("idle", "done"):
+            return
+        roms = sorted(self.data.glob("*.z64"))
+        if not roms or self.photo_state == "done" and not wait:
+            return
+
+        def work():
+            try:
+                ge7photos.extract(roms[0], folder)
+            except Exception:
+                pass
+            self.photo_state = "ready"
+
+        self.photo_state = "decoding"
+        if wait:
+            work()
+            self.photo_state = "done"
+            self.load_photos()
+        else:
+            threading.Thread(target=work, name="photos", daemon=True).start()
 
     def _icon(self):
         if self.hero:
@@ -881,6 +921,8 @@ class LaunchView(QWidget):
                 return False
             self.data.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, self.data / "ge007.ntsc-final.z64")
+            self.photo_state = "idle"
+            self.load_photos()
         except OSError as err:
             QMessageBox.critical(self, "GoldenEye 007", f"Couldn't copy the game file: {err}")
             return False
@@ -1238,7 +1280,7 @@ class LaunchView(QWidget):
                 self.editing.key if self.editing else None, self.caret_on if self.editing else None, rows,
                 tuple(sorted((k, v[0]) for k, v in self.notes.items())), lobby, lrows, self.lobby_note,
                 self.now() - self.copied_at < 1.6, self.probe is not None, self.play_enabled, self.no_rom, self.note,
-                self.hero is None, self.logo is None, self.lan_text, self.lan_room, self.server_addr, self.pad.connected())
+                self.hero is None, self.logo is None, len(self.photos), self.lan_text, self.lan_room, self.server_addr, self.pad.connected())
 
     def paint(self, p: QPainter):
         """A frame is one copy of a finished picture (the backdrop and everything still, rebuilt only when one of
@@ -1764,10 +1806,17 @@ class LaunchView(QWidget):
         if pl is None:
             p.setOpacity(0.45 if unused else 0.8)
         look.panel(p, r, lit=me, fill=0.70 if pl else 0.35)
-        photo = QRectF(r.left() + 12, r.top() + 12, 70, 80)
-        seat_colors = [QColor(150, 40, 36), QColor(40, 80, 150), QColor(40, 120, 60), QColor(150, 120, 30)]
-        look.agent_silhouette(p, photo, QColor(10, 10, 12) if pl else QColor(30, 30, 34),
-                              seat_colors[i] if pl else QColor(40, 40, 44))
+        photo = QRectF(r.left() + 12, r.top() + 12, 80, 80)
+        pix = None
+        if pl:
+            char = 0 if coop else pl.get("char", -1)          # a co-op mission: both players are Bond
+            pix = self.photos.get(ge7photos.photo_for(char))
+        if pix is not None:
+            look.agent_photo(p, photo, pix, me)
+        else:
+            seat_colors = [QColor(150, 40, 36), QColor(40, 80, 150), QColor(40, 120, 60), QColor(150, 120, 30)]
+            look.agent_silhouette(p, photo, QColor(10, 10, 12) if pl else QColor(30, 30, 34),
+                                  seat_colors[i] if pl else QColor(40, 40, 44))
         p.setPen(QPen(look.alpha(look.GOLD if me else look.GOLD_DIM, 0.9), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(photo.adjusted(0.5, 0.5, -0.5, -0.5))
