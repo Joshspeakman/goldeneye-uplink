@@ -246,7 +246,7 @@ def summary(trace: dict, players: int):
                      if trace[a].get(f"p{p}.dead") == "0" and trace[b].get(f"p{p}.dead") != "0")
         st = {trace[t].get(f"p{p}.st") for t in ticks}
         print(f"    player {p}: {len(pos)} positions, {len(th)} headings, {len(va)} pitches, {len(cx)} crosshair x, "
-              f"stances {sorted(cr)}, styles {sorted(st)}, {len(hp)} health values, {deaths} deaths")
+              f"stances {sorted(cr, key=str)}, styles {sorted(st, key=str)}, {len(hp)} health values, {deaths} deaths")
 
 
 
