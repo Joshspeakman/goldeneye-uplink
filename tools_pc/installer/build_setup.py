@@ -7,7 +7,8 @@ Run with a Python that has PyInstaller and Pillow:
 <installed game folder> is a working install: the game exe and its DLLs, GoldenEye Launcher.exe with
 launcher-files\\, prepare-assets\\ and licenses\\. Its program files are packed as they are, so every machine
 set up from one installer runs the same build (the room refuses a different one). Nothing personal is packed:
-no data\\ (game file, settings, saves, logs), no art\\ (the launcher fetches its artwork itself).
+no data\\ (game file, settings, saves, logs), no art\\ (the launcher fetches its artwork itself). The match
+server's four files are added from this repo as tools\\netplay\\ (the launcher's Files, Your Own Server).
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ NAME = "GoldenEye-007-Netplay-Setup"
 FILES = ("ge007.x86_64.exe", "SDL2.dll", "zlib1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll",
          "GoldenEye Launcher.exe", "netplay-build.txt")   # the build identity rooms compare (tools_pc/netplay/buildid.py)
 FOLDERS = ("launcher-files", "prepare-assets", "licenses")
+SERVER = ("ge7server.py", "Dockerfile", "fly.toml", "SERVER.md")      # packed from this repo as tools/netplay/
 NEVER = (".z64", ".v64", ".n64", ".eep", ".ini", ".log", ".json")     # nothing of the player's, whatever folder it sits in
 
 
@@ -61,6 +63,9 @@ def main():
                 if f.is_file() and f.suffix.lower() not in NEVER[:4]:
                     z.write(f, f.relative_to(source).as_posix())
                     count += 1
+        for name in SERVER:                  # a match server of your own: the launcher's Files, Your Own Server
+            z.write(HERE.parent / "netplay" / name, f"tools/netplay/{name}")
+            count += 1
         z.writestr("READ ME.txt",
                    "GoldenEye 007 PC port, network play build\n\n"
                    "Open \"GoldenEye Launcher\" to play, change settings, or host or join a network game.\n"
