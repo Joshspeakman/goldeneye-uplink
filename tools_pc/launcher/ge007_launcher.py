@@ -324,6 +324,8 @@ class LaunchView(QWidget):
 
     def write_settings(self):
         """Write the rows the player changed into the ini; everything else in it is left as it is."""
+        if not self.exe.exists():
+            return
         ini = self.ini
         ini.reload()
         changed = lambda row: self._as_read.get(id(row)) != row.index   # noqa: E731
@@ -362,7 +364,7 @@ class LaunchView(QWidget):
             return None
 
     def _save_prefs(self):
-        if self.fixed_time is not None:          # a rendered screen never writes the player's choices
+        if self.fixed_time is not None or not self.exe.exists():   # a render, or no game folder: write nothing
             return
         server = self.my_server()
         self.prefs.update(mode=self.mode, where=self.where_row.value, join=self.join_row.text.strip(),
@@ -465,8 +467,13 @@ class LaunchView(QWidget):
         return QIcon(pix)
 
     def refresh_ready(self):
+        self.game_found = self.exe.exists()
         missing = [n for n in ((GAME_EXE, "SDL2.dll") if IS_WIN else (GAME_EXE,)) if not (self.root / n).exists()]
         self.no_rom = not list(self.data.glob("*.z64"))
+        if not self.game_found:             # a launcher outside the game's folder: Play becomes Find Game
+            self.play_enabled = True
+            self.note = "This launcher can't see the game. Press Find Game and choose your GoldenEye 007 folder."
+            return
         if self.no_rom and not IS_MAC:
             missing.append("the game file (data/*.z64)")
         self.play_enabled = not missing
@@ -878,6 +885,9 @@ class LaunchView(QWidget):
         if not self.play_enabled or self.process or self.view != "main":
             return
         self.stop_editing()
+        if not self.game_found:
+            self.find_game()
+            return
         if IS_MAC and self.no_rom and not self.choose_rom():
             return
         self._save_prefs()
@@ -892,6 +902,24 @@ class LaunchView(QWidget):
             self.host_game()
         else:
             self.join_game()
+
+    def find_game(self):
+        """Choose the game's folder; remember it and open the launcher on it."""
+        start = next((str(p.parent) for p in usual_places() if p.parent.exists()), str(Path.home()))
+        chosen = QFileDialog.getExistingDirectory(self, "Choose your GoldenEye 007 folder", start)
+        if not chosen:
+            return
+        folder = Path(chosen)
+        if not (folder / GAME_EXE).exists():
+            QMessageBox.warning(self, "GoldenEye 007", f"That folder doesn't hold the game ({GAME_EXE}). Choose the "
+                                "folder the network play release was unpacked or installed into.")
+            return
+        launcher_settings().setValue("game_folder", str(folder))
+        launcher_settings().sync()
+        args = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+        env = {k: v for k, v in os.environ.items() if k != "GE007_DIR"}
+        subprocess.Popen([sys.executable, *args], env=env, close_fds=True)
+        QApplication.instance().quit()
 
     def game_environment(self, extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GE_")}
@@ -1398,7 +1426,7 @@ class LaunchView(QWidget):
         look.diamond_rule(p, 692, 1072, 636)
         look.button(p, self.QUIT, "QUIT", "plain", self.is_hot(("btn", "quit")), self.pressed == ("btn", "quit"),
                     self.is_focus(("btn", "quit")) and self.sheet < 0)
-        label = {"solo": "PLAY", "host": "OPEN ROOM", "join": "JOIN"}[self.mode]
+        label = {"solo": "PLAY", "host": "OPEN ROOM", "join": "JOIN"}[self.mode] if self.game_found else "FIND GAME"
         look.button(p, self.PLAY, label, "play", self.is_hot(("btn", "play")), self.pressed == ("btn", "play"),
                     self.is_focus(("btn", "play")) and self.sheet < 0, self.play_enabled, look.barrel_icon)
 
@@ -1872,14 +1900,35 @@ def dark_title_bar(window):
         pass
 
 
+def launcher_settings():
+    """Where the launcher remembers a game folder it was shown (Find Game), outside any game folder."""
+    from PySide6.QtCore import QSettings
+    return QSettings("Joshspeakman", "GoldenEye Launcher")
+
+
+def usual_places() -> list[Path]:
+    home = Path.home()
+    if IS_WIN:      # the installer's default (tools_pc/installer/ge007_setup.py)
+        return [Path(os.environ.get("LOCALAPPDATA") or home) / "Programs" / "GoldenEye 007"]
+    return [home / "Games" / "GoldenEye 007 Netplay", home / "Games" / "GoldenEye 007"]
+
+
 def game_root() -> Path:
+    """The game folder: beside the launcher (Windows: the same folder; macOS: GoldenEye Launcher.app sits in
+    it, three folders above the frozen program), else the folder chosen with Find Game, else where installs
+    usually are. A launcher with no game anywhere returns its own folder, and offers Find Game."""
     env = os.environ.get("GE007_DIR")
     if env:
         return Path(env)
     here = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else HERE
-    # Windows: beside the program. macOS: the launcher is "GoldenEye Launcher.app" in the game folder, so the
-    # frozen program is three folders down (.app/Contents/MacOS).
     for folder in (here, *list(here.parents)[:4]):
+        if (folder / GAME_EXE).exists():
+            return folder
+    try:
+        saved = str(launcher_settings().value("game_folder", "") or "")
+    except Exception:
+        saved = ""
+    for folder in ([Path(saved)] if saved else []) + usual_places():
         if (folder / GAME_EXE).exists():
             return folder
     return here
