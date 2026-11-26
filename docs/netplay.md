@@ -9,13 +9,31 @@ view. Everyone needs the same build of this fork and the same game file (ROM).
 
 ## Start
 
-Open **GoldenEye Launcher** (next to `ge007.x86_64.exe`).
+Open **GoldenEye Launcher** (next to the game) and pick one of the three cards; the file folder on the right
+holds that card's choices.
 
-- **Host a Game, Online**: press Open Room. The launcher shows a room code such as `K7Q-M4X`; give it to your
-  friends. Nobody has to open a port or change a firewall.
-- **Host a Game, Local Network**: the launcher shows this PC's address. Windows may ask once whether the launcher
-  may accept connections; allow it for private networks.
-- **Join a Game**: type the host's room code, or their address for a local-network game.
+- **Host a Game, Online**: press Open Room. The launcher shows a room code such as `K7Q-M4X`; Copy puts the
+  invite on the clipboard for your friends. Nobody has to open a port or change a firewall.
+- **Host a Game, Local Network**: your launcher runs the match server itself and shows this machine's address.
+  The system may ask once whether the launcher may accept connections; allow it for private networks.
+- **Join a Game**: type the host's room code, or their address for a local-network game. The file says which
+  server it will ask before you press Join.
+
+Play is never peer to peer: online, every game talks to the match server; on a local network, to the host's
+launcher.
+
+### The match server
+
+Online rooms live on a match server: by default `myserver.example.org`, run for this project on Fly.io. Host a
+Game and Join a Game both have a **Match Server** field; leave it empty for the default, or type your own server:
+a name (`myserver.fly.dev`), a name and port (`myserver.fly.dev:2400`), or a URL pasted from a browser
+(`https://myserver.fly.dev/`). Port 2360 is used when none is given. **Check** asks the server whether it is up
+and runs the same version of network play, and shows the round trip.
+
+A room code belongs to one server. When the host's server is not the default, the invite Copy gives names it,
+`K7Q-M4X @ myserver.fly.dev`, and the Join field takes it whole, whatever the joiner's own Match Server says.
+If a server cannot be reached, runs another version, is full or has no such room, the launcher says so under
+the field the address came from, naming the server it asked.
 
 In the room the host picks the stage, scenario, length, weapons, aiming, the picture's shape and the field of
 view; each player picks a character and a health handicap. The host presses **Start Match**; every game starts
@@ -89,7 +107,8 @@ both platforms share (`netplay-build.txt` beside the game), not the program file
 ## Running the match server yourself
 
 `tools_pc/netplay/ge7server.py` is the server (Python 3, standard library): `python ge7server.py --port 2360`.
-`fly.toml` and `Dockerfile` beside it deploy it to Fly.io. The launcher's Files panel has the server address.
+`fly.toml` and `Dockerfile` beside it deploy it to Fly.io (`flyctl deploy --ha=false`, with a dedicated IPv4,
+port 2360). Every player then types that server under Match Server, or joins with the `CODE @ server` invite.
 
 ## For developers
 
