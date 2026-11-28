@@ -228,6 +228,28 @@ void netsockShutdownSend(netsock_t sock)
 #endif
 }
 
+/* Closes after a last message without losing it: no more sending, then what
+ * still arrives is read and dropped until the other side closes (or `ms` pass).
+ * A plain close with unread data waiting is abortive on Windows: the connection
+ * is reset and a message still in the send queue (the BYE) can be lost. */
+void netsockCloseGraceful(netsock_t sock, int ms)
+{
+    char buf[4096];
+    if (sock == NETSOCK_NONE) return;
+    netsockShutdownSend(sock);
+    for (int waited = 0; waited < ms; waited += 10) {
+        fd_set rd;
+        struct timeval tv = { 0, 10000 };
+        FD_ZERO(&rd);
+        FD_SET((sock_t)sock, &rd);
+        if (select((int)sock + 1, &rd, NULL, NULL, &tv) > 0) {
+            int n = recv((sock_t)sock, buf, sizeof buf, 0);
+            if (n <= 0 && !(n < 0 && wouldBlock())) break;      /* the other side closed, or the connection is gone */
+        }
+    }
+    netsockClose(sock);
+}
+
 int netsockSend(netsock_t sock, const void *buf, int len)
 {
     const char *p = (const char *)buf;

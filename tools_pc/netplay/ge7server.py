@@ -220,7 +220,14 @@ class Match:
             self.go = True
             self.advanced = time.monotonic()
             self.broadcast(bytes([GO, self.delay]))
-            log(f"room {self.room.code}: match running, {sum(self.alive)} of {self.n} players, delay {self.delay}")
+            lines = []
+            for s in live:
+                v = sorted(self.rtt[s])
+                if v:
+                    n = len(v)
+                    lines.append(f"p{s + 1} {v[n // 2]:.0f} ms (middle half {v[n // 4]:.0f}-{v[min(n - 1, (3 * n) // 4)]:.0f}, n={n})")
+            log(f"room {self.room.code}: match running, {sum(self.alive)} of {self.n} players, delay {self.delay}"
+                + (f"{' fixed' if self.fixed_delay else ''}; round trips: {', '.join(lines)}" if lines else ""))
             self.room.lobby_update()
 
     def advance(self):

@@ -740,7 +740,9 @@ static void sayBye(void)
     unsigned char m = MSG_BYE;
     if (!s_alive) return;
     netsockSend(s_sock, &m, 1);
-    netsockShutdownSend(s_sock);      /* the BYE arrives before the end of the connection */
+    /* then netsockCloseGraceful: a plain close with frames still arriving resets the
+     * connection on Windows, and the BYE could be lost (seen through Fly: the seat was
+     * kept 13 s for a reconnect that never came) */
 }
 
 static void sendHello(void)
@@ -1155,7 +1157,7 @@ static s32 netPlayback(struct contsample *samples, s32 last)
             if (s_role == ROLE_CLIENT) {
                 if (s_lostWhy[0]) status("error", s_lostWhy);       /* the launcher shows why the match stopped */
                 else status("ended", "");
-                if (s_alive) { sayBye(); netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
+                if (s_alive) { sayBye(); netsockCloseGraceful(s_sock, 300); s_sock = NETSOCK_NONE; s_alive = 0; }
                 if (s_staleSock != NETSOCK_NONE) { netsockClose(s_staleSock); s_staleSock = NETSOCK_NONE; }
                 s_matchOver = 1;
                 s_tick = -1;
@@ -1536,7 +1538,7 @@ void netplayShutdown(void)
         waitHistLog();
         status("ended", "the game was closed");
     }
-    if (s_alive) { sayBye(); netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
+    if (s_alive) { sayBye(); netsockCloseGraceful(s_sock, 300); s_sock = NETSOCK_NONE; s_alive = 0; }
     if (s_staleSock != NETSOCK_NONE) { netsockClose(s_staleSock); s_staleSock = NETSOCK_NONE; }
     if (s_pending != NETSOCK_NONE) { netsockClose(s_pending); s_pending = NETSOCK_NONE; }
 }
