@@ -72,6 +72,23 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
+def delay_for(rtt_lists):
+    """Protocol 4: the input delay from each game's round trips, measured before the start. A game needs the frame
+    for tick T+delay by the time it gets there: its input's way up and the frame's way down, at most the worst
+    round trip. Each game's line counts as its median sample plus three times the spread of its middle half
+    (75th percentile minus 25th: one stray sample out of ten does not move it), so a steady line gets the
+    shortest safe delay and a jittery one more; then 4 ms for the games running out of phase. Measured between a
+    Mac and two PCs through Fly at a 70 ms round trip (2026-11-28): 5 ticks played as cleanly as 7 (the old
+    rule's choice); at 4, most ticks waited a few ms for their frame."""
+    worst = 0.0
+    for samples in rtt_lists:
+        v = sorted(samples)
+        n = len(v)
+        med, q1, q3 = v[n // 2], v[n // 4], v[min(n - 1, (3 * n) // 4)]
+        worst = max(worst, med + 3.0 * (q3 - q1))
+    return max(2, min(20, math.ceil((worst + 4.0) / TICK_MS)))
+
+
 def clean_code(text: str) -> str:
     return "".join(c for c in str(text).upper() if c in CODE_ALPHABET)
 
@@ -193,12 +210,13 @@ class Match:
             if not measured and waited < 3.0 and not self.fixed_delay:
                 return                               # a few more round trips first (ping_tick comes back)
             if not self.fixed_delay:
-                # Every game needs the frame for tick T+delay by the time it gets there: the slowest
-                # input on its way up plus the way down, at most the worst round trip, and a tick for
-                # the games running out of phase. The best sample is the line; the rest is jitter, and
-                # a line that is not a local network gets one more tick for it.
-                worst = max((min(self.rtt[s]) for s in live if self.rtt[s]), default=0.0)
-                self.delay = max(2, min(20, math.ceil((worst * 1.1 + 3.0) / TICK_MS) + 1 + (1 if worst > 8.0 else 0)))
+                if all(self.proto[s] >= 4 for s in live):
+                    self.delay = delay_for(self.rtt[s] for s in live if self.rtt[s])
+                else:
+                    # Protocol 3 (the 2026-11-27 beta), unchanged: the best sample is the line, 10% and 3 ms
+                    # on it, a tick for the games running out of phase, one more off a local network.
+                    worst = max((min(self.rtt[s]) for s in live if self.rtt[s]), default=0.0)
+                    self.delay = max(2, min(20, math.ceil((worst * 1.1 + 3.0) / TICK_MS) + 1 + (1 if worst > 8.0 else 0)))
             self.go = True
             self.advanced = time.monotonic()
             self.broadcast(bytes([GO, self.delay]))
