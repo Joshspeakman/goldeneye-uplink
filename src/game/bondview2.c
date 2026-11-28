@@ -9041,7 +9041,12 @@ void mp_respawn_handler(void)
         extern s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_angle, s32 seed,
                                       s32 avoid_upto, f32 *out_x, f32 *out_z, StandTile **out_tile);
         s32 i;
+        s32 pass;
+        s32 done = FALSE;
 
+        /* First a spot clear of every standing player beside any partner, then
+         * (as before) any reachable spot beside the first standing partner. */
+        for (pass = 0; pass < 2 && !done; pass++)
         for (i = 0; i < getPlayerCount(); i++)
         {
             struct player *mate = g_playerPointers[i];
@@ -9056,8 +9061,9 @@ void mp_respawn_handler(void)
             mate_angle = mate->vv_theta * 6.2831855f / 360.0f;
 
             if (coopFindSpotBeside(mate->prop->pos.x, mate->prop->pos.z, mate->prop->stan, mate_angle,
-                                   get_cur_playernum(), getPlayerCount(), &x, &z, &tile))
+                                   get_cur_playernum(), pass == 0 ? getPlayerCount() : 0, &x, &z, &tile))
             {
+                done = TRUE;
                 start_pos.x = x;
                 start_pos.z = z;
                 start_stan = tile;  /* the whole pointer: (s32) cut it to 32 bits, fatal where the heap is above 4 GB (macOS) */

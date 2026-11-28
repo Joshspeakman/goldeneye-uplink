@@ -86,12 +86,16 @@ u32 weaponLoadProjectileModels(ITEM_IDS modelid)
  * faces look_angle, reachable over the floor from it (no walls or drops).
  * `seed` rotates which of the first six (roomy) offsets is tried first so
  * several players spread out; the tight-space ones are always tried last.
- * With three or four players two of them could still be sent to the same
- * spot (one offset blocked, or a tight start), so a spot within 60 units of a
- * standing player among players 0..avoid_upto-1 (not the current one) is
- * passed over; only when every offset is blocked or taken is a taken one
- * used, as before. With two players the only other player is the base, at
- * least 70 units from every offset, so their spots are unchanged.
+ * With three or four players two of them could be sent to the same spot (one
+ * offset blocked, or a narrow start such as Facility's vent), and two players
+ * started in one spot stay stuck in each other. With avoid_upto > 0 a spot
+ * within 60 units of a standing player among players 0..avoid_upto-1 (not the
+ * current one) is passed over; with 0 any reachable spot will do. The callers
+ * try every possible base for a free spot first (at the start: player 1, then
+ * the players already placed, so a corridor fills further along; on a rejoin:
+ * every standing partner) and only then take a taken one, as before. With two
+ * players the only other player is the base, at least 70 units from every
+ * offset, so their spots are unchanged.
  * Returns FALSE when no offset works. */
 static s32 coopSpotTaken(f32 x, f32 z, s32 avoid_upto)
 {
@@ -131,7 +135,6 @@ s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_an
     };
     f32 fwd_x = -sinf(look_angle);
     f32 fwd_z = cosf(look_angle);
-    s32 pass;
     s32 n;
 
     if (base_tile == NULL)
@@ -139,27 +142,24 @@ s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_an
         return FALSE;
     }
 
-    for (pass = 0; pass < 2; pass++)   /* 0: free spots only; 1: any reachable spot */
+    for (n = 0; n < ARRAYCOUNT(offsets); n++)
     {
-        for (n = 0; n < ARRAYCOUNT(offsets); n++)
+        s32 k = n < 6 ? (n + seed) % 6 : n;
+        f32 x = base_x + offsets[k][0] * fwd_z + offsets[k][1] * fwd_x;
+        f32 z = base_z - offsets[k][0] * fwd_x + offsets[k][1] * fwd_z;
+        StandTile *tile = base_tile;
+
+        if (avoid_upto > 0 && coopSpotTaken(x, z, avoid_upto))
         {
-            s32 k = n < 6 ? (n + seed) % 6 : n;
-            f32 x = base_x + offsets[k][0] * fwd_z + offsets[k][1] * fwd_x;
-            f32 z = base_z - offsets[k][0] * fwd_x + offsets[k][1] * fwd_z;
-            StandTile *tile = base_tile;
+            continue;
+        }
 
-            if (pass == 0 && coopSpotTaken(x, z, avoid_upto))
-            {
-                continue;
-            }
-
-            if (walkTilesBetweenPoints_NoCallback(&tile, base_x, base_z, x, z) && tile)
-            {
-                *out_x = x;
-                *out_z = z;
-                *out_tile = tile;
-                return TRUE;
-            }
+        if (walkTilesBetweenPoints_NoCallback(&tile, base_x, base_z, x, z) && tile)
+        {
+            *out_x = x;
+            *out_z = z;
+            *out_tile = tile;
+            return TRUE;
         }
     }
 
@@ -598,11 +598,40 @@ void bondviewLoadSetupIntroSection(void)
          * inside player 1. Stand the others beside it instead. */
         if (g_CoopMode && get_cur_playernum() > 0)
         {
+            s32 cur = get_cur_playernum();
+            s32 found = FALSE;
+            s32 beside = 0;
+            s32 b;
             f32 x, z;
             StandTile *tile;
 
-            if (coopFindSpotBeside(start_pos.f[0], start_pos.f[2], start_stan, start_look_angle,
-                                   get_cur_playernum() - 1, get_cur_playernum(), &x, &z, &tile))
+            /* A free spot beside player 1, else beside a player already placed
+             * (a narrow start fills further along), else any reachable spot
+             * beside player 1 as before. */
+            for (b = 0; b < cur && !found; b++)
+            {
+                struct player *pl = g_playerPointers[b];
+
+                if (b == 0)
+                {
+                    found = coopFindSpotBeside(start_pos.f[0], start_pos.f[2], start_stan, start_look_angle,
+                                               cur - 1, cur, &x, &z, &tile);
+                }
+                else if (pl != NULL && pl->prop != NULL && pl->prop->stan != NULL)
+                {
+                    found = coopFindSpotBeside(pl->prop->pos.x, pl->prop->pos.z, pl->prop->stan, start_look_angle,
+                                               cur - 1, cur, &x, &z, &tile);
+                }
+                beside = b;
+            }
+            if (!found)
+            {
+                found = coopFindSpotBeside(start_pos.f[0], start_pos.f[2], start_stan, start_look_angle,
+                                           cur - 1, 0, &x, &z, &tile);
+                beside = 0;
+            }
+
+            if (found)
             {
                 start_pos.f[0] = x;
                 start_pos.f[2] = z;
@@ -610,7 +639,7 @@ void bondviewLoadSetupIntroSection(void)
                 stan_height = bondviewYPositionRelated(start_stan, x, z);
                 start_pos.f[1] = g_CurrentPlayer->eyeheight + stan_height;
                 g_CurrentPlayer->field_70 = stan_height;
-                osSyncPrintf("GE_COOP: player %d spawns beside player 1\n", get_cur_playernum() + 1);
+                osSyncPrintf("GE_COOP: player %d spawns beside player %d\n", cur + 1, (int)beside + 1);
             }
         }
         if (g_CoopMode)
