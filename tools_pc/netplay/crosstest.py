@@ -74,6 +74,8 @@ def main():
     ap.add_argument("--wait", type=int, default=900, help="how long to wait in the room for the others, seconds")
     ap.add_argument("--hidden", action="store_true", help="keep the game window hidden (GE_HIDDEN)")
     ap.add_argument("--dump", default="", help="game ticks FIRST-LAST: also dump whole player structs to crosstest.trace.dump (GE_NETDUMP)")
+    ap.add_argument("--env", action="append", default=[],
+                    help="KEY=VALUE for the game's environment (repeatable), e.g. GE_PACELOG=1; GE_ settings are otherwise not passed on")
     args = ap.parse_args()
 
     if args.role == "digest":
@@ -139,6 +141,9 @@ def main():
         env["GE_HIDDEN"] = "1"
     if args.dump:
         env["GE_NETDUMP"] = args.dump
+    for kv in args.env:
+        k, _, v = kv.partition("=")
+        env[k] = v
     game_args = []
     if cfg.get("coop"):
         # a co-op mission: the solo stage on the command line, players topped up so generated input survives
