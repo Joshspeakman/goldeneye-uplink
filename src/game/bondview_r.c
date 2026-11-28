@@ -86,8 +86,40 @@ u32 weaponLoadProjectileModels(ITEM_IDS modelid)
  * faces look_angle, reachable over the floor from it (no walls or drops).
  * `seed` rotates which of the first six (roomy) offsets is tried first so
  * several players spread out; the tight-space ones are always tried last.
+ * With three or four players two of them could still be sent to the same
+ * spot (one offset blocked, or a tight start), so a spot within 60 units of a
+ * standing player among players 0..avoid_upto-1 (not the current one) is
+ * passed over; only when every offset is blocked or taken is a taken one
+ * used, as before. With two players the only other player is the base, at
+ * least 70 units from every offset, so their spots are unchanged.
  * Returns FALSE when no offset works. */
-s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_angle, s32 seed,
+static s32 coopSpotTaken(f32 x, f32 z, s32 avoid_upto)
+{
+    s32 i;
+
+    for (i = 0; i < avoid_upto && i < getPlayerCount(); i++)
+    {
+        struct player *pl = g_playerPointers[i];
+        f32 dx, dz;
+
+        if (i == get_cur_playernum() || pl == NULL || pl->prop == NULL || pl->bonddead)
+        {
+            continue;
+        }
+
+        dx = pl->prop->pos.x - x;
+        dz = pl->prop->pos.z - z;
+
+        if (dx * dx + dz * dz < 60.0f * 60.0f)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_angle, s32 seed, s32 avoid_upto,
                        f32 *out_x, f32 *out_z, StandTile **out_tile)
 {
     static const f32 offsets[][2] = { /* {right, forward} */
@@ -99,6 +131,7 @@ s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_an
     };
     f32 fwd_x = -sinf(look_angle);
     f32 fwd_z = cosf(look_angle);
+    s32 pass;
     s32 n;
 
     if (base_tile == NULL)
@@ -106,19 +139,27 @@ s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_an
         return FALSE;
     }
 
-    for (n = 0; n < ARRAYCOUNT(offsets); n++)
+    for (pass = 0; pass < 2; pass++)   /* 0: free spots only; 1: any reachable spot */
     {
-        s32 k = n < 6 ? (n + seed) % 6 : n;
-        f32 x = base_x + offsets[k][0] * fwd_z + offsets[k][1] * fwd_x;
-        f32 z = base_z - offsets[k][0] * fwd_x + offsets[k][1] * fwd_z;
-        StandTile *tile = base_tile;
-
-        if (walkTilesBetweenPoints_NoCallback(&tile, base_x, base_z, x, z) && tile)
+        for (n = 0; n < ARRAYCOUNT(offsets); n++)
         {
-            *out_x = x;
-            *out_z = z;
-            *out_tile = tile;
-            return TRUE;
+            s32 k = n < 6 ? (n + seed) % 6 : n;
+            f32 x = base_x + offsets[k][0] * fwd_z + offsets[k][1] * fwd_x;
+            f32 z = base_z - offsets[k][0] * fwd_x + offsets[k][1] * fwd_z;
+            StandTile *tile = base_tile;
+
+            if (pass == 0 && coopSpotTaken(x, z, avoid_upto))
+            {
+                continue;
+            }
+
+            if (walkTilesBetweenPoints_NoCallback(&tile, base_x, base_z, x, z) && tile)
+            {
+                *out_x = x;
+                *out_z = z;
+                *out_tile = tile;
+                return TRUE;
+            }
         }
     }
 
@@ -561,7 +602,7 @@ void bondviewLoadSetupIntroSection(void)
             StandTile *tile;
 
             if (coopFindSpotBeside(start_pos.f[0], start_pos.f[2], start_stan, start_look_angle,
-                                   get_cur_playernum() - 1, &x, &z, &tile))
+                                   get_cur_playernum() - 1, get_cur_playernum(), &x, &z, &tile))
             {
                 start_pos.f[0] = x;
                 start_pos.f[2] = z;
@@ -571,6 +612,11 @@ void bondviewLoadSetupIntroSection(void)
                 g_CurrentPlayer->field_70 = stan_height;
                 osSyncPrintf("GE_COOP: player %d spawns beside player 1\n", get_cur_playernum() + 1);
             }
+        }
+        if (g_CoopMode)
+        {
+            osSyncPrintf("GE_COOP: player %d starts at %.0f,%.0f\n", get_cur_playernum() + 1,
+                         (double)start_pos.f[0], (double)start_pos.f[2]);
         }
 #endif
     }

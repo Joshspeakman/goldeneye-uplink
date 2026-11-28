@@ -41,21 +41,22 @@ by itself, and when the match is over everyone is back in the room.
 
 ## Co-op missions
 
-Two people can play the story missions together. In the room the host sets **Game** to **Co-op Mission** and
-picks the mission and the difficulty; the room must hold exactly two players. The host presses **Start
-Mission**.
+Two to four people can play the story missions together, each on their own machine. In the room the host sets
+**Game** to **Co-op Mission** and picks the mission and the difficulty; the mission starts with everyone in
+the room (two, three or four players). The host presses **Start Mission**.
 
-- Both players are Bond, with the mission's own weapons and objectives. Guards go for whoever is nearer.
-- An objective is done when either player does it; both are told.
-- A player who goes down presses fire to rejoin beside their partner. The mission fails when both are down
-  at the same time.
-- Start opens Bond's watch for whoever pressed it. The watch stops the game for both players; the partner
-  sees the world standing still and a note that the game is paused. One player holds the watch at a time.
-- When a mission ends, both players get a report: the mission, whether it was completed, each objective and
-  the time. When both have pressed fire, the game goes on by itself: the next mission after a completed one,
-  the same mission again after a failure or when both players went down. The games stay open and connected
-  in between; while your partner's game is still loading, yours waits.
-- Pressing Start (the pause button) on the report, and Start again a moment later to confirm, takes both players back to the room, and so does Abort in the watch. The room's
+- Every player is Bond, with the mission's own weapons and objectives. Guards go for whoever is nearest.
+- Everyone starts side by side at the mission's start. An objective is done when any player does it;
+  everyone is told.
+- A player who goes down presses fire to rejoin beside a partner who is still standing. The mission fails
+  when every player is down at the same time.
+- Start opens Bond's watch for whoever pressed it. The watch stops the game for everyone; the others see the
+  world standing still and a note saying who paused. One player holds the watch at a time.
+- When a mission ends, every player gets a report: the mission, whether it was completed, each objective and
+  the time. When everyone has pressed fire, the game goes on by itself: the next mission after a completed
+  one, the same mission again after a failure or when every player went down. The games stay open and
+  connected in between; while another player's game is still loading, yours waits.
+- Pressing Start (the pause button) on the report, and Start again a moment later to confirm, takes everyone back to the room, and so does Abort in the watch. The room's
   Mission row then stands on the mission you would have gone on with. After the last mission (Egyptian) the
   session ends in the room.
 - The order is the game's: Dam to Cradle, then Aztec and Egyptian. Nothing is written to a save file: any

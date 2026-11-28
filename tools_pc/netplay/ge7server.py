@@ -48,7 +48,7 @@ DEFAULT_CONFIG = {
     "aspect": "16:9",
     "fov": 100,
     "delay": 0,          # input delay in ticks; 0 = from the measured round trip
-    "coop": 0,           # 1 = a co-op story mission (two players) instead of a multiplayer match
+    "coop": 0,           # 1 = a co-op story mission (two to four players) instead of a multiplayer match
     "mission": 33,       # co-op: the solo level number, as in -level_XX (33 = Dam)
     "difficulty": 0,     # co-op: 0 Agent, 1 Secret Agent, 2 00 Agent
     "seed": 0,           # tests: the match seed, so a run can be played again; 0 = a fresh random one
@@ -272,7 +272,7 @@ class Room:
         if n < 2:
             return "A match needs at least two players."
         if self.config["coop"]:
-            return None if n == 2 else "A co-op mission takes exactly two players."
+            return None                     # two to four players (a room holds at most MAX_PLAYERS)
         if n > STAGE_MAX_PLAYERS.get(self.config["stage"], 4):
             return "That stage takes fewer players."
         lo, hi = SCENARIO_PLAYERS.get(self.config["scenario"], (2, 4))

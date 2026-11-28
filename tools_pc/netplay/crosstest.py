@@ -141,7 +141,7 @@ def main():
         # a co-op mission: the solo stage on the command line, players topped up so generated input survives
         for key in ("GE_STARTMP", "GE_STARTWEAPON"):
             env.pop(key, None)
-        env["GE_COOP"] = "1"
+        env["GE_COOP"] = str(start["players"])      # the stage loads with the room's players
         env["GE_NETOPTS"] += ",coop=1,god=1"
         if args.chain:
             env["GE_NETOPTS"] += ",auto=1"

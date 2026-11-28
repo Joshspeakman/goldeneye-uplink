@@ -366,7 +366,7 @@ def main():
         game_args = []
         if args.mission:
             del env["GE_STARTMP"]
-            env["GE_COOP"] = "1"
+            env["GE_COOP"] = str(st["players"])      # the stage loads with the room's players
             env["GE_NETOPTS"] += ",coop=1" + (",god=1" if args.god else "") + (",auto=1" if args.auto else "")                 + (",fixseed=1" if args.fixseed else "")
             if args.end_at:
                 env["GE_COOP_END"] = str(args.end_at)

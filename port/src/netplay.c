@@ -1099,7 +1099,7 @@ int netplayCoopMissionEnd(void)
     for (int i = 0; i < MAXCONTROLLERS; i++) s_end.prev[i] = 0xFFFF;                             /* a held button is not a press */
     s_end.active = 1;
     sysLogPrintf(LOG_INFO, "netplay: mission %d ended at tick %ld: %s, %d:%02d", s_end.stage, s_tick,
-                 s_end.outcome == END_COMPLETED ? "completed" : s_end.outcome == END_KIA ? "both players down" : "failed",
+                 s_end.outcome == END_COMPLETED ? "completed" : s_end.outcome == END_KIA ? "every player down" : "failed",
                  s_end.seconds / 60, s_end.seconds % 60);
     return 1;
 }
@@ -1277,7 +1277,8 @@ Gfx *netplayCoopReport(Gfx *gdl)
         return gdl;
     }
     if (me >= 0 && me < MAXCONTROLLERS && s_end.ready[me]) {
-        snprintf(line, sizeof line, "%s", others ? "Waiting for your partner" : "Loading");
+        if (others > 1) snprintf(line, sizeof line, "Waiting for %d players", others);
+        else snprintf(line, sizeof line, "%s", others ? "Waiting for your partner" : "Loading");
     } else if (next < 0) {
         snprintf(line, sizeof line, "Fire: back to the room (last mission)");
     } else if (s_end.outcome == END_COMPLETED) {

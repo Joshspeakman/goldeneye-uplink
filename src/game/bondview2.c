@@ -3941,6 +3941,16 @@ void trigger_solo_watch_menu(s32 arg0)
                 /* The partner's world stops too: say why. */
                 s32 owner = get_cur_playernum();
                 s32 p;
+                char why[40];   /* the message is copied */
+
+                if (getPlayerCount() > 2)
+                {
+                    sprintf(why, "Player %d paused the game.\n", (int)owner + 1);
+                }
+                else
+                {
+                    strcpy(why, "Your partner paused the game.\n");
+                }
 
                 g_CoopWatchOwner = owner;
                 for (p = 0; p < getPlayerCount(); p++)
@@ -3949,9 +3959,9 @@ void trigger_solo_watch_menu(s32 arg0)
                     {
                         set_cur_player(p);
 #ifdef VERSION_US
-                        hudmsgBottomShow("Your partner paused the game.\n");
+                        hudmsgBottomShow(why);
 #else
-                        jp_hudmsgBottomShow("Your partner paused the game.\n");
+                        jp_hudmsgBottomShow(why);
 #endif
                     }
                 }
@@ -9029,7 +9039,7 @@ void mp_respawn_handler(void)
     if (g_CoopMode)
     {
         extern s32 coopFindSpotBeside(f32 base_x, f32 base_z, StandTile *base_tile, f32 look_angle, s32 seed,
-                                      f32 *out_x, f32 *out_z, StandTile **out_tile);
+                                      s32 avoid_upto, f32 *out_x, f32 *out_z, StandTile **out_tile);
         s32 i;
 
         for (i = 0; i < getPlayerCount(); i++)
@@ -9046,7 +9056,7 @@ void mp_respawn_handler(void)
             mate_angle = mate->vv_theta * 6.2831855f / 360.0f;
 
             if (coopFindSpotBeside(mate->prop->pos.x, mate->prop->pos.z, mate->prop->stan, mate_angle,
-                                   get_cur_playernum(), &x, &z, &tile))
+                                   get_cur_playernum(), getPlayerCount(), &x, &z, &tile))
             {
                 start_pos.x = x;
                 start_pos.z = z;

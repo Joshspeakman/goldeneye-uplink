@@ -21,6 +21,14 @@
 #include <stdlib.h>
 #include "audiotrace.h"  /* D202/M-71 diag probe only ([DISTVOL]); remove with it */
 #include <stddef.h>
+/* Pickup messages are shortened for a quarter of the screen (3-4 players on
+ * one screen). A network match shows each player full screen (own-screen
+ * view), so there the full message fits: four-player co-op, 3-4 player
+ * deathmatch. Text only. */
+#include "netview.h"
+#define PICKUP_TEXT_SHORT() MP_QUARTER_VIEWS()
+#else
+#define PICKUP_TEXT_SHORT() (getPlayerCount() >= 3)
 #endif
 #include <PR/libaudio.h>
 #include <assets/oddtextures.h>
@@ -10275,14 +10283,14 @@ void prepare_ammo_type_collection_text(u8 *finaltext, AMMOTYPE ammotype, u32 qua
     if (j_text_trigger != 0)
     {
         apped_text_ammotype(finaltext,ammotype,quantity);
-        if (getPlayerCount() < 3)
+        if (!PICKUP_TEXT_SHORT())
         {
             append_text_picked_up(finaltext, ammotype, quantity);
         }
         strcat(finaltext, "\n");
         return;
     }
-    if (getPlayerCount() < 3)
+    if (!PICKUP_TEXT_SHORT())
     {
         append_text_picked_up(finaltext, ammotype, quantity);
         append_text_ammo_amount_word(finaltext, ammotype, quantity);
@@ -10463,14 +10471,14 @@ void generate_language_specific_text_for_weapon(u8 *finalstring, ITEM_IDS itemty
     if (j_text_trigger != 0)
     {
           strcpy(finalstring,"");
-          if (2 < getPlayerCount())
+          if (PICKUP_TEXT_SHORT())
           {
               morethan2players = TRUE;
           }
     }
     else
     {
-          if (getPlayerCount() < 3)
+          if (!PICKUP_TEXT_SHORT())
           {
              //Picked up
             strcpy(finalstring, langGet(getStringID(LPROPOBJ,PROPOBJ_STR_00_PICKEDUP)));
@@ -10845,7 +10853,7 @@ TICKOP propPickupByPlayer(PropRecord *prop, bool showstring)
 
                 if (text == NULL)
                 {
-                    if (getPlayerCount() < 3)
+                    if (!PICKUP_TEXT_SHORT())
                     {
                         text = langGet(getStringID(LPROPOBJ, PROPOBJ_STR_3D_PICKEDUPSOMEBODEYARMOUR)); // "Picked up some body armor.\n",
                     }

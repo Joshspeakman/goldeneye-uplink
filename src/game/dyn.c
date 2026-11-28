@@ -47,6 +47,13 @@ s32 g_VtxSizesByPlayerCount[] = {0x10000, 0x18000, 0x20000, 0x28000};
 #define PORT_VTX_POOL ((u8 *)(uintptr_t)(PORT_DRAM_V1_BASE + 0x700000UL))
 static s32 s_portVtxN64Budget;
 static s32 s_portVtxWarned;   /* 1 = past the N64 budget logged, 2 = past the port pool logged */
+/* The most a frame of this stage used, logged when the next stage loads and
+ * when it first passes half and three quarters of the port pool. A network
+ * match runs every player's pass in each frame (own-screen view) and only the
+ * display list of the hidden passes is dropped, so four-player co-op puts
+ * about four solo views' vertices and matrices in one half. */
+static s32 s_portVtxPeak;
+static s32 s_portVtxPeakStage = -1;
 #endif
 
 char membars_string1[] = ">>>>>>>>>>>>>>>>>>>>>>>>>";
@@ -102,6 +109,14 @@ void dynInitMemory(void) {
     g_VtxBuffers[2] = (g_VtxBuffers[1] + PORT_VTX_HALF);
     s_portVtxN64Budget = g_VtxSizesByPlayerCount[getPlayerCount() - 1];
     s_portVtxWarned = 0;
+    {
+        extern s32 g_StageNum;
+        if (s_portVtxPeakStage >= 0 && s_portVtxPeak > 0)
+            osSyncPrintf("D500: vtx pool peak of stage %d: %d bytes, %d%% of the port pool\n",
+                         (int)s_portVtxPeakStage, (int)s_portVtxPeak, (int)(s_portVtxPeak * 100LL / PORT_VTX_HALF));
+        s_portVtxPeak = 0;
+        s_portVtxPeakStage = g_StageNum;
+    }
 #else
     g_VtxBuffers[0] = mempAllocBytesInBank(g_VtxSizesByPlayerCount[getPlayerCount() - 1] * 2, MEMPOOL_STAGE);
     g_VtxBuffers[1] = (g_VtxBuffers[0] + g_VtxSizesByPlayerCount[getPlayerCount() - 1]);
@@ -163,6 +178,13 @@ void dynSwapBuffers(void) {
         /* D500: report (once per level each) a frame that used more than the
          * N64 budget, and one that overran even the port pool. */
         s32 used = (s32)(g_GfxMemPos - g_VtxBuffers[g_GfxActiveBufferIndex]);
+        if (used > s_portVtxPeak) {
+            if ((used > PORT_VTX_HALF / 2 && s_portVtxPeak <= PORT_VTX_HALF / 2)
+                || (used > PORT_VTX_HALF / 4 * 3 && s_portVtxPeak <= PORT_VTX_HALF / 4 * 3))
+                osSyncPrintf("D500: vtx pool: a frame used %d bytes, %d%% of the port pool (%d players)\n",
+                             used, (int)(used * 100LL / PORT_VTX_HALF), (int)getPlayerCount());
+            s_portVtxPeak = used;
+        }
         if (used > PORT_VTX_HALF && s_portVtxWarned < 2) {
             s_portVtxWarned = 2;
             osSyncPrintf("D500: vtx pool OVERRUN: frame used %d bytes, port pool %d\n", used, PORT_VTX_HALF);

@@ -1198,7 +1198,7 @@ class LaunchView(QWidget):
             host = bool(self.lobby and self.lobby["you"] == 0)
             lock = not host
             self.l_mode = Row("l_mode", "Game", [(0, "Deathmatch", "Two to four players"),
-                                                 (1, "Co-op Mission", "Story, two players")], locked=lock)
+                                                 (1, "Co-op Mission", "Story, two to four players")], locked=lock)
             self.l_mission = Row("l_mission", "Mission", [(num, name, MISSION_PLACE.get(num, "")) for num, name in MISSIONS], locked=lock)
             self.l_diff = Row("l_diff", "Difficulty", [(i, n, "") for i, n in enumerate(DIFFICULTIES)], locked=lock)
             self.l_stage = Row("l_stage", "Stage", [(i, n, f"Up to {m} players") for i, n, m in STAGES], locked=lock)
@@ -1256,7 +1256,7 @@ class LaunchView(QWidget):
         if n < 2:
             return "Waiting for players"
         if cfg.get("coop"):
-            return None if n == 2 else "A co-op mission takes exactly two players"
+            return None                     # two to four players
         stage = next(s for s in STAGES if s[0] == cfg["stage"])
         if n > stage[2]:
             return f"{stage[1]} takes up to {stage[2]} players"
@@ -1289,7 +1289,7 @@ class LaunchView(QWidget):
         args = []
         if cfg.get("coop"):
             env["GE_NETOPTS"] += ",coop=1"
-            env["GE_COOP"] = "1"
+            env["GE_COOP"] = str(st["players"])      # the stage loads with this many players, before the server is reached
             args = [f"-level_{cfg.get('mission', 33):02d}"] + ([f"-hard{cfg['difficulty']}"] if cfg.get("difficulty") else [])
         else:
             env["GE_STARTMP"] = f"{st['players']},{cfg['stage']},{cfg['scenario']}"
@@ -1749,8 +1749,8 @@ class LaunchView(QWidget):
             y = self.lobby_row_rect(len(rows)).top() + 20
             look.draw_text(p, f"{self.l_mission.label.upper()}  ·  {place.upper()}", look.heavy(24, kern=4), look.TEXT,
                            QRectF(64, y, 520, 30), Qt.AlignmentFlag.AlignHCenter, shadow=0.6)
-            look.draw_text(p, "Both players are Bond. Either one can complete an objective; when one goes down,"
-                              " fire brings them back beside the other.", look.body(13.5, italic=True), look.DIM,
+            look.draw_text(p, "Two to four players, all Bond. Anyone can complete an objective; when one goes down,"
+                              " fire brings them back beside a partner.", look.body(13.5, italic=True), look.DIM,
                            QRectF(84, y + 36, 480, 60), Qt.AlignmentFlag.AlignHCenter, wrap=True)
         # the seats
         look.draw_text(p, "AGENTS", look.ui(13, QFont.Weight.Bold, kern=5), look.GOLD, QRectF(630, 146, 300, 18), shadow=0.6)
@@ -1842,16 +1842,15 @@ class LaunchView(QWidget):
         players = lob["players"]
         pl = players[i] if i < len(players) else None
         coop = bool(lob["config"].get("coop"))
-        unused = coop and i >= 2
         me = pl is not None and i == lob["you"]
         p.save()
         if pl is None:
-            p.setOpacity(0.45 if unused else 0.8)
+            p.setOpacity(0.8)
         look.panel(p, r, lit=me, fill=0.70 if pl else 0.35)
         photo = QRectF(r.left() + 12, r.top() + 12, 80, 80)
         pix = None
         if pl:
-            char = 0 if coop else pl.get("char", -1)          # a co-op mission: both players are Bond
+            char = 0 if coop else pl.get("char", -1)          # a co-op mission: every player is Bond
             pix = self.photos.get(ge7photos.photo_for(char))
         if pix is not None:
             look.agent_photo(p, photo, pix, me)
@@ -1877,11 +1876,10 @@ class LaunchView(QWidget):
             look.draw_text(p, "—" if ms is None else f"{ms} ms", look.ui(12, QFont.Weight.Bold, kern=1), look.DIM,
                            QRectF(r.right() - 120, r.top() + 64, 104, 20), Qt.AlignmentFlag.AlignRight)
         else:
-            look.draw_text(p, "NOT USED" if unused else "OPEN SEAT", look.heavy(20, kern=4), look.alpha(look.DIM, 0.7),
+            look.draw_text(p, "OPEN SEAT", look.heavy(20, kern=4), look.alpha(look.DIM, 0.7),
                            QRectF(x, r.top() + 34, r.width() - 120, 30))
-            if not unused:
-                look.draw_text(p, "waiting for a player", look.body(13, italic=True),
-                               look.alpha(look.DIM, 0.75), QRectF(x, r.top() + 64, 240, 18))
+            look.draw_text(p, "waiting for a player", look.body(13, italic=True),
+                           look.alpha(look.DIM, 0.75), QRectF(x, r.top() + 64, 240, 18))
         p.restore()
 
     # footer ------------------------------------------------------------------------------
@@ -1987,7 +1985,7 @@ def fake_lobby(view: LaunchView, want: str):
     view.mode = "join" if want in ("lobby-guest", "lobby-lan-guest") else "host"
     players = [{"name": "the maintainer", "char": 0, "handicap": 5, "ping": 12},
                {"name": "Sam", "char": 10, "handicap": 7, "ping": 48},
-               {"name": "Alex", "char": -1, "handicap": 5, "ping": 141}][:2 if coop else 3]
+               {"name": "Alex", "char": -1, "handicap": 5, "ping": 141}]
     cfg = dict(ge7server.DEFAULT_CONFIG, coop=1 if coop else 0, mission=36 if coop else 33)
     view.lobby_message({"t": "lobby", "code": "K7QM4X", "you": 1 if want in ("lobby-guest", "lobby-lan-guest") else 0, "state": "lobby",
                         "result": None, "players": players, "config": cfg})

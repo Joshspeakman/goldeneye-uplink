@@ -121,7 +121,8 @@ s32 getPlayerCount(void)
 s32 g_CoopMode = 0;
 
 /* Set from the front end's "Co-op Missions" choice: the next solo missions
- * load with 2 players (GE_COOP=1 does the same for testing). */
+ * load with 2 players (GE_COOP=<2-4> loads them with that many: network
+ * co-op and tests). */
 s32 g_CoopRequested = 0;
 
 /* True for a real multiplayer match: several players and not co-op. Use

@@ -579,14 +579,24 @@ void bossMainloop(void)
             }
 #ifdef PORT
             /* Co-op story: "Co-op Missions" in the mode-select menu (or
-             * GE_COOP=1) loads solo missions with a second player. */
+             * GE_COOP=<n>) loads solo missions with extra players. GE_COOP is the
+             * player count, 2 to 4 (1 also means 2): a network co-op match passes
+             * its room's size, since the stage loads before the server is reached.
+             * The menu's own co-op is two players on one screen. */
             else if (gamemode == GAMEMODE_SOLO
                      && g_StageNum != LEVELID_CUBA   /* the end credits, not a mission */
                      && (g_CoopRequested || (getenv("GE_COOP") && atoi(getenv("GE_COOP")) > 0)))
             {
-                localSelectedNumPlayers = 2;
+                s32 n = 2;
+
+                if (!g_CoopRequested && getenv("GE_COOP"))
+                {
+                    n = atoi(getenv("GE_COOP"));
+                    n = n < 2 ? 2 : n > 4 ? 4 : n;
+                }
+                localSelectedNumPlayers = n;
                 g_CoopMode = 1;
-                osSyncPrintf("GE_COOP: stage %d loading with 2 players\n", g_StageNum);
+                osSyncPrintf("GE_COOP: stage %d loading with %d players\n", g_StageNum, (int)n);
             }
 #endif
         }
