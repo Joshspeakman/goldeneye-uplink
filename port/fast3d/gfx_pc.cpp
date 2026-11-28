@@ -1995,12 +1995,39 @@ static int s_interp_hid_n = 0;   /* D583: entering rooms hidden in in-between pa
  * segment-14 base (unique per room) identifies the room; the sorted, unique
  * list is compared prev -> cur and a difference makes the frame exact
  * (GE_INTERPROOM_OFF=1 disables). */
-static std::vector<uintptr_t> s_interp_rooms_pass;
+static std::vector<uint64_t> s_interp_rooms_pass;
 /* D578: last gSPSegment(14) value (room vertices base) of this pass; maps a
  * room scissor to its room for the portal replay (interpportal.c). */
 static uint32_t s_interp_seg14 = 0;
-static std::vector<uintptr_t> s_interp_rooms_prev;
+static std::vector<uint64_t> s_interp_rooms_prev;
 static bool s_interp_rooms_prev_valid = false;
+/* FORK-N11: split screen draws every view in one pass, each its own rooms: a room is (player, vertex base), by
+ * player because the views are drawn in a new order every frame (player.c shuffles it). s_view_cur = the view whose
+ * world part is being drawn (its place in this frame's drawing order, set at its SPSEGMENT_BG_DL, gfx_view_begin),
+ * s_view_player = its player; both 0 in solo play. */
+static int s_view_cur = 0;
+static int s_view_player = 0;
+static uint64_t gfx_room_key(int player, uint32_t vbase) {
+    return ((uint64_t)(uint32_t)player << 32) | vbase;
+}
+/* D578 room-set change, limited to the players in `players` (bit per player). */
+static bool gfx_rooms_differ(unsigned players) {
+    auto mine = [players](uint64_t r) {
+        const uint64_t p = r >> 32;
+        return p < 32 && ((players >> p) & 1u);
+    };
+    for (uint64_t r : s_interp_rooms_pass) {
+        if (mine(r) && !std::binary_search(s_interp_rooms_prev.begin(), s_interp_rooms_prev.end(), r)) {
+            return true;
+        }
+    }
+    for (uint64_t r : s_interp_rooms_prev) {
+        if (mine(r) && !std::binary_search(s_interp_rooms_pass.begin(), s_interp_rooms_pass.end(), r)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static float interp_fast_turn_deg(void) {
     return GE_ENVF("GE_INTERP_FAST_TURN", 6.0f);
@@ -2529,14 +2556,38 @@ static bool gfx_mat4_inverse(const float in[4][4], float out[4][4]) {
     return true;
 }
 
-/* gSPSegment(SPSEGMENT_BG_DL): the world part of the pass begins. */
+/* FORK-N11: gSPSegment(SPSEGMENT_BG_DL) comes once per view (bgLevelRender), so counting them in a pass tells
+ * which view is being drawn: split screen draws its views in the snapshot's order. Reset at every pass start. */
+static int s_view_seen = 0;
+static void gfx_sky_rearm(void);   /* (below, D955 sky) */
+
+/* The view the world part now beginning (or the sky before it: lv.c draws each view's sky first) belongs to. */
+static int gfx_view_index(void) {
+    return interpPortalViewCount() > 1 ? s_view_seen : 0;
+}
+
+/* gSPSegment(SPSEGMENT_BG_DL), every pass: the world part of the next view begins (FORK-N11). */
+static void gfx_view_begin(void) {
+    const int view = gfx_view_index();
+    s_view_seen++;
+    s_view_cur = view;
+    s_view_player = interpPortalViewCount() > 1 ? interpPortalViewPlayer(view) : 0;
+    s_interp_seg14 = 0;             /* the previous view's last room is not this view's (as at a pass start) */
+    interpPortalSelectView(view);   /* D578 replay: this view's rooms and camera */
+    if (interpPortalViewCount() > 1) {
+        gfx_sky_rearm();   /* the next view's sky gets its own correction */
+    }
+}
+
+/* gSPSegment(SPSEGMENT_BG_DL) in a blend pass, after gfx_view_begin: the world part of the pass begins. */
 static void gfx_pcam_arm(void) {
     s_pcam_armed = false;
+    const int view = s_view_cur;
     if (s_interp_mode != INTERP_BLEND || s_interp_alpha >= 1.0f || s_pcam_conv < 0 || interp_propcam_off()) {
         return;
     }
     int32_t pw[16], rw[16];
-    if (!interpPortalCamMatrices(pw, rw)) {
+    if (!interpPortalCamMatrices(view, pw, rw)) {
         s_pcam_cnt_nosnap++;
         return;
     }
@@ -2581,6 +2632,13 @@ static void gfx_pcam_arm(void) {
     if (deg > s_pcam_deg_max) {
         s_pcam_deg_max = deg;
     }
+    if (deg > 7.0f && GE_ENVFLAG("GE_PACELOG")) {
+        static int biglog = 0;
+        if (biglog++ < 30) {
+            sysLogPrintf(LOG_NOTE, "D954 large prop correction: %.1f deg, view %d of %d (player %d), alpha %.2f, frame %u", deg,
+                         view, interpPortalViewCount(), s_view_player + 1, s_interp_alpha, (unsigned)videoGetFrameCount());
+        }
+    }
 }
 
 /* gSPPerspNormalize (the gun): leave the world part, back to the exact P. */
@@ -2617,10 +2675,13 @@ static void gfx_pcam_disarm(void) {
 struct ObjKey {
     const void* model;
     const void* modelobj;
-    bool operator==(const ObjKey& o) const { return model == o.model && modelobj == o.modelobj; }
+    int view;                       /* FORK-N11: split screen draws a model once per view, each with its own matrices */
+    bool operator==(const ObjKey& o) const { return model == o.model && modelobj == o.modelobj && view == o.view; }
 };
 struct ObjKeyHash {
-    size_t operator()(const ObjKey& k) const { return std::hash<const void*>()(k.model) ^ (std::hash<const void*>()(k.modelobj) << 1); }
+    size_t operator()(const ObjKey& k) const {
+        return std::hash<const void*>()(k.model) ^ (std::hash<const void*>()(k.modelobj) << 1) ^ ((size_t)k.view << 3);
+    }
 };
 struct ObjPose {
     std::vector<InterpMtx> m;       /* decoded joint matrices of the tick */
@@ -2628,7 +2689,7 @@ struct ObjPose {
 };
 struct ObjInst {
     uintptr_t lo, hi;               /* render_pos block */
-    int nmtx, group, type, rigid;
+    int nmtx, group, type, rigid, view;
     ObjKey key;
     bool hit;                       /* a load of this frame's DL used it */
     bool blend;                     /* this frame: blend (pair + gate + group ok) */
@@ -2639,8 +2700,9 @@ struct ObjInst {
 };
 static std::vector<ObjInst> s_obj;               /* this frame, sorted by lo */
 static std::unordered_map<ObjKey, ObjPose, ObjKeyHash> s_obj_prev;
-static float s_obj_Lprev[4][4];
-static float s_obj_origin_prev[3];
+static float s_obj_Lprev[IP_MAXVIEWS][4][4];      /* per player (FORK-N11: views are drawn in a new order each frame) */
+static float s_obj_origin_prev[IP_MAXVIEWS][3];
+static bool s_obj_pl_prev[IP_MAXVIEWS];           /* that player had a view last frame */
 static unsigned s_obj_serial_prev = 0;
 static bool s_obj_have_prev = false;
 static bool s_obj_frame = false;                 /* s_obj holds this frame */
@@ -2692,71 +2754,101 @@ static bool gfx_obj_plausible(const float a[4][4], const float b[4][4], float* s
 static void gfx_obj_frame_begin(void) {
     s_obj.clear();
     s_obj_frame = false;
-    const IpObjInst* in = nullptr;
-    float origin[3];
+    /* FORK-N11: one camera and instance list per view (split screen); solo and the network view have one. */
+    const int nv = interpPortalViewCount();
+    float origin[IP_MAXVIEWS][3], L[IP_MAXVIEWS][4][4];
+    int pl[IP_MAXVIEWS];
     unsigned serial = 0;
-    const int n = interpPortalObjInstances(&in, origin, &serial);
-    int32_t pw[16], rw[16];
-    float P[4][4], R[4][4], Pinv[4][4], L[4][4];
-    if (n <= 0 || !interpPortalCamMatrices(pw, rw)) {
-        s_obj_have_prev = false;
-        return;
-    }
-    gfx_decode_mtx_words(pw, P);
-    gfx_decode_mtx_words(rw, R);
-    if (!gfx_mat4_inverse(P, Pinv)) {
-        s_obj_have_prev = false;
-        return;
-    }
-    gfx_matrix_mul(L, R, Pinv);
-    s_obj_cnt_frames++;
-    s_obj.resize(n);
-    for (int i = 0; i < n; i++) {
-        ObjInst& o = s_obj[i];
-        o.lo = (uintptr_t)in[i].render_pos;
-        o.hi = o.lo + (uintptr_t)in[i].nmtx * 64u;
-        o.nmtx = in[i].nmtx;
-        o.group = in[i].group;
-        o.type = in[i].type;
-        o.rigid = in[i].rigid;
-        o.key = ObjKey{ in[i].model, in[i].modelobj };
-        o.hit = false;
-        o.blend = false;
-        o.alpha_out = -1.0f;
-        memcpy(o.pos, in[i].pos, sizeof(o.pos));
-        o.cur.resize(o.nmtx);
-        for (int j = 0; j < o.nmtx; j++) {
-            gfx_decode_mtx_words((const int32_t*)(o.lo + (uintptr_t)j * 64u), o.cur[j].m);
+    int n = 0;
+    for (int v = 0; v < nv; v++) {
+        const IpObjInst* in = nullptr;
+        int32_t pw[16], rw[16];
+        float P[4][4], R[4][4], Pinv[4][4];
+        pl[v] = nv > 1 ? interpPortalViewPlayer(v) : 0;
+        if (pl[v] < 0 || pl[v] >= IP_MAXVIEWS) {
+            pl[v] = v;
         }
+        const int nvi = interpPortalObjInstances(v, &in, origin[v], &serial);
+        if (!interpPortalCamMatrices(v, pw, rw)) {
+            s_obj.clear();
+            s_obj_have_prev = false;
+            return;
+        }
+        gfx_decode_mtx_words(pw, P);
+        gfx_decode_mtx_words(rw, R);
+        if (!gfx_mat4_inverse(P, Pinv)) {
+            s_obj.clear();
+            s_obj_have_prev = false;
+            return;
+        }
+        gfx_matrix_mul(L[v], R, Pinv);
+        for (int i = 0; i < nvi; i++) {
+            ObjInst o;
+            o.lo = (uintptr_t)in[i].render_pos;
+            o.hi = o.lo + (uintptr_t)in[i].nmtx * 64u;
+            o.nmtx = in[i].nmtx;
+            o.group = in[i].group + v * 100000;     /* groups are per view */
+            o.type = in[i].type;
+            o.rigid = in[i].rigid;
+            o.view = v;
+            o.key = ObjKey{ in[i].model, in[i].modelobj, pl[v] };   /* matched to last frame by player */
+            o.hit = false;
+            o.blend = false;
+            o.alpha_out = -1.0f;
+            memcpy(o.pos, in[i].pos, sizeof(o.pos));
+            o.cur.resize(o.nmtx);
+            for (int j = 0; j < o.nmtx; j++) {
+                gfx_decode_mtx_words((const int32_t*)(o.lo + (uintptr_t)j * 64u), o.cur[j].m);
+            }
+            s_obj.push_back(std::move(o));
+        }
+        n += nvi;
     }
-    std::sort(s_obj.begin(), s_obj.end(), [](const ObjInst& x, const ObjInst& y) { return x.lo < y.lo; });
+    if (n <= 0) {
+        s_obj.clear();
+        s_obj_have_prev = false;
+        return;
+    }
+    s_obj_cnt_frames++;
+    std::sort(s_obj.begin(), s_obj.end(), [](const ObjInst& x, const ObjInst& y) {
+        return x.lo < y.lo || (x.lo == y.lo && x.view < y.view);
+    });
+    /* FORK-N11: a model on a later view's on-screen list that this view did not draw still points at the
+     * matrices an earlier view drew it with; the earlier view owns that block, the later entry goes. */
+    s_obj.erase(std::unique(s_obj.begin(), s_obj.end(), [](const ObjInst& x, const ObjInst& y) { return x.lo == y.lo; }),
+                s_obj.end());
     s_obj_cnt_inst += (unsigned)n;
     s_obj_frame = true;
 
-    const bool sameOrigin = s_obj_have_prev && !memcmp(origin, s_obj_origin_prev, sizeof(origin));
     const bool consecutive = s_obj_have_prev && serial == s_obj_serial_prev + 1;
-    float D[4][4], Lpinv[4][4];
-    bool haveD = consecutive && sameOrigin && gfx_mat4_inverse(s_obj_Lprev, Lpinv);
-    if (haveD) {
-        gfx_matrix_mul(D, Lpinv, L);
+    bool haveD[IP_MAXVIEWS] = {};
+    float D[IP_MAXVIEWS][4][4];
+    for (int v = 0; v < nv; v++) {
+        float Lpinv[4][4];
+        const bool sameOrigin = consecutive && s_obj_pl_prev[pl[v]] &&
+                                !memcmp(origin[v], s_obj_origin_prev[pl[v]], sizeof(origin[v]));
+        haveD[v] = sameOrigin && gfx_mat4_inverse(s_obj_Lprev[pl[v]], Lpinv);
+        if (haveD[v]) {
+            gfx_matrix_mul(D[v], Lpinv, L[v]);
+        } else if (consecutive) {
+            s_obj_cnt_origin++;
+        }
     }
     if (!consecutive) {
         s_obj_cnt_noprev++;
-    } else if (!sameOrigin) {
-        s_obj_cnt_origin++;
     }
     /* Pair + gate per instance; a group is exact if any member fails. */
     std::unordered_map<int, bool> grpOk;
     for (ObjInst& o : s_obj) {
         bool ok = false;
-        if (haveD) {
+        if (haveD[o.view]) {
             auto it = s_obj_prev.find(o.key);
             if (it != s_obj_prev.end() && (int)it->second.m.size() == o.nmtx) {
                 ok = true;
                 o.a.resize(o.nmtx);
                 const bool still = o.rigid && !memcmp(it->second.pos, o.pos, sizeof(o.pos));
                 for (int j = 0; j < o.nmtx; j++) {
-                    gfx_matrix_mul(o.a[j].m, it->second.m[j].m, D);
+                    gfx_matrix_mul(o.a[j].m, it->second.m[j].m, D[o.view]);
                     float step;
                     if (!gfx_obj_plausible(o.a[j].m, o.cur[j].m, &step)) {
                         ok = false;
@@ -2804,8 +2896,14 @@ static void gfx_obj_frame_begin(void) {
             s_obj_cnt_grp_exact++;
         }
     }
-    memcpy(s_obj_Lprev, L, sizeof(L));   /* committed at frame end */
-    memcpy(s_obj_origin_prev, origin, sizeof(origin));
+    for (int k = 0; k < IP_MAXVIEWS; k++) {  /* committed at frame end */
+        s_obj_pl_prev[k] = false;
+    }
+    for (int v = 0; v < nv; v++) {
+        memcpy(s_obj_Lprev[pl[v]], L[v], sizeof(L[v]));
+        memcpy(s_obj_origin_prev[pl[v]], origin[v], sizeof(origin[v]));
+        s_obj_pl_prev[pl[v]] = true;
+    }
     s_obj_serial_prev = serial;
 }
 
@@ -4702,7 +4800,7 @@ static void gfx_interp_scissor(XYWidthHeight* sc) {
             const int ps = interpPortalScissor(s_interp_seg14, (float)r0.x, (float)r0.y - (float)r0.height,
                                                (float)r0.x + (float)r0.width, (float)r0.y, 1, &pl, &pt, &pr, &pb);
             if (ps == 2 && s_interp_rooms_prev_valid &&
-                !std::binary_search(s_interp_rooms_prev.begin(), s_interp_rooms_prev.end(), (uintptr_t)s_interp_seg14)) {
+                !std::binary_search(s_interp_rooms_prev.begin(), s_interp_rooms_prev.end(), gfx_room_key(s_view_player, s_interp_seg14))) {
                 /* D583: a room that entered the drawn set this frame and that this
                  * pass's (earlier) camera does not see: draw nothing, so it appears
                  * on the exact present as at 60 fps. With the current camera's
@@ -4931,13 +5029,16 @@ static void gfx_sp_moveword(uint8_t index, uint16_t offset, uintptr_t data) {
                 v = (uintptr_t)portN64ToHost((u32)v);
             }
             segmentPointers[(offset >> 2) & 0xff] = v;
-            if (((offset >> 2) & 0xff) == 15 && s_interp_mode == INTERP_BLEND) {
-                gfx_pcam_arm();   /* D954: SPSEGMENT_BG_DL = bgLevelRender, the world part begins */
+            if (((offset >> 2) & 0xff) == 15) {
+                gfx_view_begin();   /* FORK-N11: SPSEGMENT_BG_DL = bgLevelRender, the next view's world part begins */
+                if (s_interp_mode == INTERP_BLEND) {
+                    gfx_pcam_arm();   /* D954 */
+                }
             }
             if (((offset >> 2) & 0xff) == 14) {
                 s_interp_seg14 = (uint32_t)data;
                 if (s_interp_mode != INTERP_OFF) {
-                    s_interp_rooms_pass.push_back((uintptr_t)data);   /* D578: room id (bg.c SPSEGMENT_BG_VTX) */
+                    s_interp_rooms_pass.push_back(gfx_room_key(s_view_player, (uint32_t)data));   /* D578: room id (bg.c SPSEGMENT_BG_VTX) */
                 }
             }
             break;
@@ -5637,9 +5738,13 @@ static void gfx_dp_set_other_mode(uint32_t h, uint32_t l) {
  * is applied to each sky vertex: rebuild its view point (x_c/sx, y_c/sy, -w),
  * rotate by C's 3x3 (the sky is at infinity: no translation), re-project.
  * S/T are plane coordinates and stay as they are. */
-static int s_sky_state = 0;          /* per pass: 0 unknown, 1 apply, -1 none */
+static int s_sky_state = 0;          /* per pass (per view in split screen): 0 unknown, 1 apply, -1 none */
 static float s_sky_C[3][3], s_sky_sx = 1.0f, s_sky_sy = 1.0f;
 static unsigned s_sky_cnt_pass = 0;
+
+static void gfx_sky_rearm(void) {
+    s_sky_state = 0;
+}
 
 static void gfx_sky_prepare(void) {
     s_sky_state = -1;
@@ -5647,7 +5752,7 @@ static void gfx_sky_prepare(void) {
         return;
     }
     int32_t pw[16], rw[16];
-    if (!interpPortalCamMatrices(pw, rw)) {
+    if (!interpPortalCamMatrices(gfx_view_index(), pw, rw)) {   /* FORK-N11: this sky's view */
         return;
     }
     float P[4][4], R[4][4], Pinv[4][4], Rinv[4][4];
@@ -6389,6 +6494,9 @@ static void gfx_frame_body(Gfx* commands, bool emit_overlay, Gfx** overlay_io, u
     rendering_state.scissor = {};
     interpPortalPassBegin(commands);   /* D578: select the frame snapshot, drop the cached replay */
     s_interp_seg14 = 0;
+    s_view_seen = 0;                   /* FORK-N11: the pass starts at the first view */
+    s_view_cur = 0;
+    s_view_player = 0;
     *perf_tpre = perf_t0 ? gfx_perf_now_ns() : 0;
     gfx_run_dl(commands);
     {
@@ -6642,7 +6750,7 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
     interpPortalPassBegin(commands);   /* D955: select this frame's snapshot before the passes */
     {   /* FORK-N7: full turn blending only with the prop camera correction available (see interp_soft_deg) */
         int32_t pw[16], rw[16];
-        s_interp_soft_frame = (interpPortalCamMatrices(pw, rw) && s_pcam_conv >= 0 && !interp_propcam_off()) ? 8.0f : 1.5f;
+        s_interp_soft_frame = (interpPortalCamMatrices(0, pw, rw) && s_pcam_conv >= 0 && !interp_propcam_off()) ? 8.0f : 1.5f;
     }
     gfx_obj_frame_begin();
     int passes = 0;
@@ -6711,9 +6819,21 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
          * ~5th frame on the open Dam wall exact as distant rooms entered and
          * left the drawn set (a hold, then a jump: visible hitching). A room
          * that entered is drawn by this pass anyway. */
-        if (s_interp_mode == INTERP_BLEND && a[i] < 1.0f && s_interp_rooms_prev_valid &&
-            s_interp_rooms_pass != s_interp_rooms_prev && !GE_ENVFLAG("GE_INTERPROOM_OFF") &&
-            !interpPortalReplayedThisPass()) {
+        /* FORK-N11: per view: only the rooms of the views whose replay did not run (in split screen an idle
+         * player's view has nothing to replay while another player turns). Solo: player 0 = the one view. */
+        unsigned unreplayed = 0;
+        {
+            const int viewsDrawn = s_view_seen > 1 ? (s_view_seen < IP_MAXVIEWS ? s_view_seen : IP_MAXVIEWS) : 1;
+            const int replayed = interpPortalReplayedThisPass();
+            for (int k = 0; k < viewsDrawn; k++) {
+                if (!(replayed & (1 << k))) {
+                    const int p = viewsDrawn > 1 && interpPortalViewCount() > 1 ? interpPortalViewPlayer(k) : 0;
+                    unreplayed |= 1u << (p & 31);
+                }
+            }
+        }
+        if (s_interp_mode == INTERP_BLEND && a[i] < 1.0f && s_interp_rooms_prev_valid && unreplayed != 0 &&
+            gfx_rooms_differ(unreplayed) && !GE_ENVFLAG("GE_INTERPROOM_OFF")) {
             s_interp_fast = true;
             if (!s_interp_why) {
                 s_interp_why = 3;
@@ -6723,12 +6843,12 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
                 /* D583: to the log (Game Mode drops stderr), with the rooms that differ. */
                 char d[160];
                 int o = 0;
-                for (uintptr_t r : s_interp_rooms_pass) {
+                for (uint64_t r : s_interp_rooms_pass) {
                     if (o < 120 && !std::binary_search(s_interp_rooms_prev.begin(), s_interp_rooms_prev.end(), r)) {
                         o += snprintf(d + o, sizeof(d) - o, " +%08x", (unsigned)r);
                     }
                 }
-                for (uintptr_t r : s_interp_rooms_prev) {
+                for (uint64_t r : s_interp_rooms_prev) {
                     if (o < 120 && !std::binary_search(s_interp_rooms_pass.begin(), s_interp_rooms_pass.end(), r)) {
                         o += snprintf(d + o, sizeof(d) - o, " -%08x", (unsigned)r);
                     }
@@ -6744,8 +6864,8 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
          * (same class as a room-set change). GE_INTERPREACH_OFF=1 disables it. */
         {
             uint32_t xv[IP_MAXEXTRA];
-            int xp[IP_MAXEXTRA];
-            const int nx = interpPortalTakeExtraRooms(xv, xp, IP_MAXEXTRA);
+            int xp[IP_MAXEXTRA], xw[IP_MAXEXTRA];
+            const int nx = interpPortalTakeExtraRooms(xv, xp, xw, IP_MAXEXTRA);
             /* D583: a hole only where the PREVIOUS frame's display list drew the
              * room and this one does not (the camera leaving it: the Dam tunnel).
              * A room drawn in neither list is the game's own cull (distance /
@@ -6755,7 +6875,7 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
              * passes actually emitted, not the game's drawn-room table. */
             int extra = 0, inCur = 0, neither = 0, prevTab = 0;
             for (int k = 0; k < nx && k < IP_MAXEXTRA; k++) {
-                const uintptr_t v = (uintptr_t)xv[k];
+                const uint64_t v = gfx_room_key(xw[k], xv[k]);   /* FORK-N11: in the view that reached it */
                 const bool cur = std::binary_search(s_interp_rooms_pass.begin(), s_interp_rooms_pass.end(), v);
                 const bool prev = s_interp_rooms_prev_valid &&
                                   std::binary_search(s_interp_rooms_prev.begin(), s_interp_rooms_prev.end(), v);
@@ -6922,12 +7042,12 @@ extern "C" int gfx_interp_tick(Gfx* commands, const float* alphas, int n, int ba
         if (s_rs_log++ < 800) {
             char d[200];
             int o = 0;
-            for (uintptr_t r : s_interp_rooms_pass) {
+            for (uint64_t r : s_interp_rooms_pass) {
                 if (o < 150 && !std::binary_search(s_interp_rooms_prev.begin(), s_interp_rooms_prev.end(), r)) {
                     o += snprintf(d + o, sizeof(d) - o, " +%05x", (unsigned)(r & 0xfffff));
                 }
             }
-            for (uintptr_t r : s_interp_rooms_prev) {
+            for (uint64_t r : s_interp_rooms_prev) {
                 if (o < 150 && !std::binary_search(s_interp_rooms_pass.begin(), s_interp_rooms_pass.end(), r)) {
                     o += snprintf(d + o, sizeof(d) - o, " -%05x", (unsigned)(r & 0xfffff));
                 }

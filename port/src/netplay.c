@@ -530,10 +530,16 @@ void netplayPassBegin(int playernum)
 
 void netplayPassEnd(void)
 {
-    /* FORK-N8: the frame smoothing's camera and object snapshot comes from the shown player's pass */
-    if (s_passPlayer >= 0 && s_passPlayer == viewSlot()) {
-        extern void interpPortalCaptureViewPass(void);
-        interpPortalCaptureViewPass();
+    extern void interpPortalCaptureViewPass(int view, int player);
+    extern s32 get_player_position_in_shuffled(s32 playernum);
+    if (s_passPlayer >= 0) {
+        if (viewSlot() >= 0) {
+            /* FORK-N8: the frame smoothing's camera and object snapshot comes from the shown player's pass */
+            if (s_passPlayer == viewSlot()) interpPortalCaptureViewPass(0, s_passPlayer);
+        } else if (getPlayerCount() > 1) {
+            /* FORK-N11: split screen draws every pass, each its own view, in the shuffled order */
+            interpPortalCaptureViewPass((int)get_player_position_in_shuffled(s_passPlayer), s_passPlayer);
+        }
     }
     s_passPlayer = -1;
 }

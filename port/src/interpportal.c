@@ -92,12 +92,27 @@ static int rp_env(const char *name, int *cache)
 
 #define IP_MAXOBJ 384
 
+/* One view's camera and on-screen objects. D954: the two projections the view loads, as the game built them
+ * (fixed-point Mtx words, the layout gfx_sp_matrix decodes): projmatrix = plain perspective (props, chrs, effects:
+ * camera in their modelviews), field_10E0 = perspective * lookat (rooms). D955: its on-screen model instances. */
 typedef struct {
-    const void *dl;                 /* key: the frame's display list */
-    int valid;
-    unsigned frame;                 /* snapshot serial, for logs */
+    int player;                     /* FORK-N11: whose view (the drawing order changes every frame) */
+    s32 cam_proj[16];
+    s32 cam_room[16];
+    float origin[3];
+    int obj_n;
+    IpObjInst obj[IP_MAXOBJ];
+} IpView;
 
-    /* camera / view of g_CurrentPlayer */
+/* D578: what the portal replay reads for one view: the camera, level scalars, vis state and drawn rooms as that
+ * view's pass left them. FORK-N11: one per view (split screen draws a view per player, each with its own camera,
+ * current room and drawn-room list). */
+typedef struct {
+    int valid;
+    unsigned frame;                 /* snapshot serial (the same for every view of a frame) */
+    int player;                     /* FORK-N11: whose view (the previous frame's rects are looked up by player) */
+
+    /* camera / view of the view's player */
     Mtxf V;                         /* field_10CC: world-to-view */
     Mtxf persp;                     /* projmatrixf */
     coord3d ppos;                   /* bondviewGetCurrentPlayersPosition() */
@@ -129,26 +144,27 @@ typedef struct {
     int ndrawn;
     s32 d_room[RP_MAXDRAWN];
     bbox2d d_bbox[RP_MAXDRAWN];
+} IpRp;
 
-    /* D954: the two projections the frame loads, as the game built them
-     * (fixed-point Mtx words, the layout gfx_sp_matrix decodes): projmatrix =
-     * plain perspective (props, chrs, effects: camera in their modelviews),
-     * field_10E0 = perspective * lookat (rooms). Captured even when the portal
-     * replay is off; cam_ok = 0 for split-screen or a missing matrix. */
+typedef struct {
+    const void *dl;                 /* key: the frame's display list */
+    int valid;                      /* nrp > 0 */
+    int nrp;                        /* D578 replay views (FORK-N11: in drawing order) */
+    IpRp rp[IP_MAXVIEWS];
+
+    /* D954 / D955, one per view (FORK-N11: split screen draws a view per player, in their drawing order). Captured
+     * even when the portal replay is off; cam_ok = 0 for a missing matrix or a view that was not staged. */
     int cam_ok;
-    s32 cam_proj[16];
-    s32 cam_room[16];
-
-    /* D955: on-screen model instances (only when cam_ok). */
-    int obj_n;
-    IpObjInst obj[IP_MAXOBJ];
-    float origin[3];
+    int nviews;
+    IpView view[IP_MAXVIEWS];
     unsigned obj_serial;
 } IpSnap;
 
 static IpSnap s_ring[RP_SLOTS];
 static int s_ringNext;
-static const IpSnap *S;             /* snapshot of the frame being drawn (render thread) */
+static const IpSnap *SF;            /* snapshot of the frame being drawn (render thread), when its replay is valid */
+static const IpRp *S;               /* D578: the replay input of the view being drawn (FORK-N11: per view) */
+static int s_rpView;                /* FORK-N11: that view's index */
 static const IpSnap *SC;            /* D954: same frame, camera matrices (valid or not for the replay) */
 static unsigned s_snapSerial;
 static unsigned s_objSerial;        /* D955: one per sent frame (cam snapshot) */
@@ -195,7 +211,7 @@ static int ip_badptr_probe(void)
 }
 
 /* D955: add one model instance to the snapshot. */
-static void ip_obj_add(IpSnap *s, Model *m, PropRecord *prop, int group, int group_is_rigid)
+static void ip_obj_add(IpView *s, Model *m, PropRecord *prop, int group, int group_is_rigid)
 {
     IpObjInst *o;
     int i;
@@ -229,7 +245,7 @@ static void ip_obj_add(IpSnap *s, Model *m, PropRecord *prop, int group, int gro
 
 /* D955: props attached to `prop` (prop->child chain, e.g. objects carried
  * by an object or chr), into the same group; two levels deep. */
-static void ip_obj_children(IpSnap *s, PropRecord *prop, int group, int depth)
+static void ip_obj_children(IpView *s, PropRecord *prop, int group, int depth)
 {
     PropRecord *c;
     if (depth > 2) { return; }
@@ -246,7 +262,7 @@ static void ip_obj_children(IpSnap *s, PropRecord *prop, int group, int depth)
  * Explosions, smoke and the viewer are left out (geometry rebuilt every tick),
  * and so are doors whose vertices the CPU resizes for the tick (the same test
  * as propobj.c's CLIP_TO_BBOX / eye / iris door branch): drawn exact. */
-static void ip_snapshot_objs(IpSnap *s)
+static void ip_snapshot_objs(IpView *s, unsigned serial)
 {
     int i, k, group = 0;
     struct player *p = g_CurrentPlayer;
@@ -257,7 +273,7 @@ static void ip_snapshot_objs(IpSnap *s)
     for (i = 0; i < 800 && g_OnScreenPropList[i] != NULL; i++) {
         PropRecord *prop = g_OnScreenPropList[i];
         group++;
-        if (i == 0 && ip_badptr_probe() && s->obj_serial >= 300) {      /* dev probe, see ip_badptr_probe */
+        if (i == 0 && ip_badptr_probe() && serial >= 300) {      /* dev probe, see ip_badptr_probe */
             static Model s_fake;
             Model *src = NULL;
             if (prop->type == PROP_TYPE_CHR && prop->chr != NULL) {
@@ -307,66 +323,102 @@ static void ip_snapshot_objs(IpSnap *s)
  * (nothing the game computes is touched), and the send hook below takes the staged copy. The model matrices a
  * staged instance points at are the viewer pass's allocations: a later hidden pass that draws the same model gets
  * new ones, while the viewer's stay in this frame's half of the pool, which is what the display list loads. */
-static IpSnap s_stage;
-static int s_stageValid;
+/* FORK-N11: split screen (several players on one screen) runs one pass per player and draws them all, one view
+ * each, in the frame's drawing order; there too the frame is sent after the last pass, so each pass stages its own
+ * view at its end (netplayPassEnd passes the player's place in the drawing order). */
+static IpView s_stageV[IP_MAXVIEWS];
+static IpRp s_stageRp[IP_MAXVIEWS];          /* D578 replay input, staged the same way */
+static unsigned s_stageMask;                 /* views staged since the last send (camera + objects) */
+static unsigned s_stageRpMask;               /* ...and replay input */
 extern int netplayOwnScreen(void);
+static void ip_snapshot_rp(IpRp *s);
 
-void interpPortalCaptureViewPass(void)
+/* How many views the frame stages at pass ends: 1 for the network own-screen view, one per player in split
+ * screen, 0 in solo play (the send hook reads the one player directly). */
+static int ip_staged_views(void)
+{
+    const int players = getPlayerCount();
+    return netplayOwnScreen() ? 1 : players > 1 ? players : 0;
+}
+
+static void ip_copy_view(IpView *dst, const IpView *src)
+{
+    dst->player = src->player;
+    memcpy(dst->cam_proj, src->cam_proj, sizeof(dst->cam_proj));
+    memcpy(dst->cam_room, src->cam_room, sizeof(dst->cam_room));
+    memcpy(dst->origin, src->origin, sizeof(dst->origin));
+    dst->obj_n = src->obj_n;
+    memcpy(dst->obj, src->obj, sizeof(dst->obj[0]) * (size_t) src->obj_n);
+}
+
+void interpPortalCaptureViewPass(int view, int player)
 {
     struct player *p = g_CurrentPlayer;
-    s_stageValid = 0;
+    if (view < 0 || view >= IP_MAXVIEWS || player < 0 || player >= IP_MAXVIEWS) {
+        return;
+    }
+    s_stageMask &= ~(1u << view);
+    s_stageRpMask &= ~(1u << view);
+    ip_snapshot_rp(&s_stageRp[view]);
+    s_stageRp[view].player = player;
+    if (s_stageRp[view].valid) {
+        s_stageRpMask |= 1u << view;
+    }
     if (p == NULL || p->projmatrix == NULL || p->field_10E0 == NULL) {
         return;
     }
-    memcpy(s_stage.cam_proj, p->projmatrix, sizeof(s_stage.cam_proj));
-    memcpy(s_stage.cam_room, p->field_10E0, sizeof(s_stage.cam_room));
-    s_stage.obj_serial = 0;   /* (keeps the GE_D955_BADPTR probe to solo play) */
-    ip_snapshot_objs(&s_stage);
-    s_stageValid = 1;
+    s_stageV[view].player = player;
+    memcpy(s_stageV[view].cam_proj, p->projmatrix, sizeof(s_stageV[view].cam_proj));
+    memcpy(s_stageV[view].cam_room, p->field_10E0, sizeof(s_stageV[view].cam_room));
+    ip_snapshot_objs(&s_stageV[view], 0);   /* (serial 0 keeps the GE_D955_BADPTR probe to solo play) */
+    s_stageMask |= 1u << view;
 }
 
 /* D954: game thread, with the frame's graphics task. */
 static void ip_snapshot_cam(IpSnap *s, const void *dl)
 {
     struct player *p = g_CurrentPlayer;
-    _Static_assert(sizeof(Mtx) == sizeof(s->cam_proj), "D954: Mtx must be 16 fixed-point words");
+    const int want = ip_staged_views();
+    _Static_assert(sizeof(Mtx) == sizeof(s->view[0].cam_proj), "D954: Mtx must be 16 fixed-point words");
     s->dl = dl;
     s->cam_ok = 0;
-    s->obj_n = 0;
+    s->nviews = 0;
     s->obj_serial = ++s_objSerial;
-    if (netplayOwnScreen()) {   /* FORK-N8: the viewer's pass, staged at its end */
-        if (!s_stageValid) {
-            return;
+    if (want > 0) {
+        /* FORK-N8: the network own-screen view, staged at the shown player's pass end (view 0).
+         * FORK-N11: split screen, every player's view in drawing order. All must be there, or none is used. */
+        const unsigned need = (1u << want) - 1u;
+        if (want <= IP_MAXVIEWS && (s_stageMask & need) == need) {
+            for (int v = 0; v < want; v++) {
+                ip_copy_view(&s->view[v], &s_stageV[v]);
+            }
+            s->nviews = want;
+            s->cam_ok = 1;
         }
-        memcpy(s->cam_proj, s_stage.cam_proj, sizeof(s->cam_proj));
-        memcpy(s->cam_room, s_stage.cam_room, sizeof(s->cam_room));
-        memcpy(s->origin, s_stage.origin, sizeof(s->origin));
-        s->obj_n = s_stage.obj_n;
-        memcpy(s->obj, s_stage.obj, sizeof(s->obj[0]) * (size_t) s_stage.obj_n);
-        s->cam_ok = 1;
-        s_stageValid = 0;
+        s_stageMask = 0;
         return;
     }
-    if (p == NULL || p->projmatrix == NULL || p->field_10E0 == NULL || getPlayerCount() != 1) {
+    if (p == NULL || p->projmatrix == NULL || p->field_10E0 == NULL) {
         return;
     }
-    memcpy(s->cam_proj, p->projmatrix, sizeof(s->cam_proj));
-    memcpy(s->cam_room, p->field_10E0, sizeof(s->cam_room));
+    s->view[0].player = 0;
+    memcpy(s->view[0].cam_proj, p->projmatrix, sizeof(s->view[0].cam_proj));
+    memcpy(s->view[0].cam_room, p->field_10E0, sizeof(s->view[0].cam_room));
+    ip_snapshot_objs(&s->view[0], s->obj_serial);
+    s->nviews = 1;
     s->cam_ok = 1;
-    ip_snapshot_objs(s);
 }
 
-static void ip_snapshot(IpSnap *s, const void *dl)
+/* D578: the current player's replay input, as its pass left it (send hook in solo play, pass end otherwise). */
+static void ip_snapshot_rp(IpRp *s)
 {
     struct player *p = g_CurrentPlayer;
     int i, n;
 
     s->valid = 0;
-    s->dl = dl;
     if (p == NULL || p->field_10CC == NULL || p->projmatrixf == NULL || g_BgPortals == NULL) {
         return;
     }
-    s->frame = ++s_snapSerial;
     s->V = *p->field_10CC;
     s->persp = *p->projmatrixf;
     s->ppos = *bondviewGetCurrentPlayersPosition();
@@ -420,6 +472,35 @@ static void ip_snapshot(IpSnap *s, const void *dl)
     s->valid = 1;
 }
 
+/* D578: game thread, with the frame's graphics task. FORK-N11: every view's replay input (staged at its pass end)
+ * or, in solo play, the one player's read now. */
+static void ip_snapshot(IpSnap *s, const void *dl)
+{
+    const int want = ip_staged_views();
+    const unsigned frame = ++s_snapSerial;
+    int v;
+
+    s->dl = dl;
+    s->valid = 0;
+    s->nrp = 0;
+    if (want > 0) {
+        const unsigned need = (1u << want) - 1u;
+        if (want <= IP_MAXVIEWS && (s_stageRpMask & need) == need) {
+            for (v = 0; v < want; v++) {
+                s->rp[v] = s_stageRp[v];
+                s->rp[v].frame = frame;
+            }
+            s->nrp = want;
+        }
+    } else {
+        ip_snapshot_rp(&s->rp[0]);
+        s->rp[0].frame = frame;
+        s->rp[0].player = 0;
+        s->nrp = s->rp[0].valid ? 1 : 0;
+    }
+    s->valid = s->nrp > 0;
+}
+
 /* osSendMesg hook (game thread). */
 void interpPortalOnSend(void *mq, void *msg)
 {
@@ -439,34 +520,52 @@ void interpPortalOnSend(void *mq, void *msg)
     ip_snapshot_cam(&s_ring[i], (const void *) t->list.t.data_ptr);   /* D954 */
     if (rp_env("GE_INTERPPORTAL_OFF", &env_off)) {
         s_ring[i].valid = 0;
-        return;
+        s_ring[i].nrp = 0;
+    } else {
+        ip_snapshot(&s_ring[i], (const void *) t->list.t.data_ptr);
     }
-    ip_snapshot(&s_ring[i], (const void *) t->list.t.data_ptr);
+    s_stageRpMask = 0;
 }
 
-/* D955: the frame's on-screen model instances (see IpSnap.obj). */
-int interpPortalObjInstances(const IpObjInst **out, float origin[3], unsigned *serial)
+/* D955: one view's on-screen model instances in the drawn frame (see IpView.obj). */
+int interpPortalObjInstances(int view, const IpObjInst **out, float origin[3], unsigned *serial)
 {
-    if (SC == NULL || !SC->cam_ok) {
+    if (SC == NULL || !SC->cam_ok || view < 0 || view >= SC->nviews) {
         return 0;
     }
-    *out = SC->obj;
-    origin[0] = SC->origin[0];
-    origin[1] = SC->origin[1];
-    origin[2] = SC->origin[2];
+    *out = SC->view[view].obj;
+    origin[0] = SC->view[view].origin[0];
+    origin[1] = SC->view[view].origin[1];
+    origin[2] = SC->view[view].origin[2];
     *serial = SC->obj_serial;
-    return SC->obj_n;
+    return SC->view[view].obj_n;
 }
 
-/* D954: the frame's two projections (see IpSnap.cam_*); 0 when unavailable. */
-int interpPortalCamMatrices(int32_t proj[16], int32_t room[16])
+/* D954: one view's two projections (see IpView.cam_*); 0 when unavailable. */
+int interpPortalCamMatrices(int view, int32_t proj[16], int32_t room[16])
 {
-    if (SC == NULL || !SC->cam_ok) {
+    if (SC == NULL || !SC->cam_ok || view < 0 || view >= SC->nviews) {
         return 0;
     }
-    memcpy(proj, SC->cam_proj, sizeof(SC->cam_proj));
-    memcpy(room, SC->cam_room, sizeof(SC->cam_room));
+    memcpy(proj, SC->view[view].cam_proj, sizeof(SC->view[view].cam_proj));
+    memcpy(room, SC->view[view].cam_room, sizeof(SC->view[view].cam_room));
     return 1;
+}
+
+int interpPortalViewCount(void)
+{
+    return (SC != NULL && SC->cam_ok) ? SC->nviews : 0;
+}
+
+int interpPortalViewPlayer(int view)
+{
+    if (SC != NULL && SC->cam_ok && view >= 0 && view < SC->nviews) {
+        return SC->view[view].player;
+    }
+    if (SF != NULL && view >= 0 && view < SF->nrp) {
+        return SF->rp[view].player;
+    }
+    return view;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1284,14 +1383,19 @@ static RpCam s_cam;
 static unsigned s_cnt_shrink;   /* D583: replayed box < half the game's */
 static unsigned s_cnt_replace, s_cnt_gatefail, s_cnt_fullview, s_cnt_noroom, s_cnt_unreached, s_cnt_nocam, s_cnt_replays, s_cnt_nosnap;
 
+static int s_extra_rooms, s_extra_base;
+
 void interpPortalPassBegin(const void *dl)
 {
     int i;
+    SF = NULL;
     S = NULL;
     SC = NULL;
+    s_rpView = 0;
     for (i = 0; i < RP_SLOTS; i++) {
-        if (s_ring[i].valid && s_ring[i].dl == dl) { S = &s_ring[i]; break; }
+        if (s_ring[i].valid && s_ring[i].dl == dl) { SF = &s_ring[i]; break; }
     }
+    if (SF != NULL && SF->rp[0].valid) { S = &SF->rp[0]; }
     for (i = 0; i < RP_SLOTS; i++) {
         if (s_ring[i].cam_ok && s_ring[i].dl == dl) { SC = &s_ring[i]; break; }
     }
@@ -1301,6 +1405,22 @@ void interpPortalPassBegin(const void *dl)
     s_replay_blend_pass = 0;
     s_note_have = 0;
     s_note_dirty = 0;
+    s_extra_rooms = 0;
+    s_extra_base = 0;
+}
+
+/* FORK-N11: the world part of view `view` begins (gfx_pc.cpp, at its SPSEGMENT_BG_DL): the replay now reads that
+ * view's input. Rooms the earlier views' replays found stay listed for the pass. */
+void interpPortalSelectView(int view)
+{
+    if (view == s_rpView) { return; }
+    s_rpView = view;
+    S = (SF != NULL && view >= 0 && view < SF->nrp && SF->rp[view].valid) ? &SF->rp[view] : NULL;
+    s_world_have = 0;
+    s_non_have = 0;
+    s_replay_valid = 0;
+    s_note_dirty = s_note_have;   /* classify the latest projection again, against this view's camera */
+    s_extra_base = s_extra_rooms;
 }
 
 void interpPortalNoteProj(const float raw[4][4], const float blended[4][4])
@@ -1338,18 +1458,33 @@ static int rp_game_index(s32 room)
     return -1;
 }
 
+/* The same player's replay input one game frame before S (same level), or NULL if that frame is not in the ring.
+ * FORK-N11: by player, as the views are drawn in a new order every frame. */
+static const IpRp *rp_prev_view(void)
+{
+    int i, k;
+    for (i = 0; i < RP_SLOTS; i++) {
+        const IpSnap *f = &s_ring[i];
+        if (!f->valid || f == SF) { continue; }
+        for (k = 0; k < f->nrp; k++) {
+            const IpRp *p = &f->rp[k];
+            if (p->valid && p->player == S->player && p->frame + 1 == S->frame && p->portals == S->portals) {
+                return p;
+            }
+        }
+    }
+    return NULL;
+}
+
 /* D578: the game's rect for `room` in the snapshot one game frame before S
- * (same level), or 0 if that frame is not in the ring or did not draw it. */
+ * (same level, same view), or 0 if that frame is not in the ring or did not draw it. */
 static int rp_prev_game_rect(s32 room, bbox2d *out)
 {
-    int i, j;
-    for (i = 0; i < RP_SLOTS; i++) {
-        const IpSnap *p = &s_ring[i];
-        if (!p->valid || p == S || p->frame + 1 != S->frame || p->portals != S->portals) { continue; }
-        for (j = 0; j < p->ndrawn; j++) {
-            if (p->d_room[j] == room) { *out = p->d_bbox[j]; return 1; }
-        }
-        return 0;
+    int j;
+    const IpRp *p = rp_prev_view();
+    if (p == NULL) { return 0; }
+    for (j = 0; j < p->ndrawn; j++) {
+        if (p->d_room[j] == room) { *out = p->d_bbox[j]; return 1; }
     }
     return 0;
 }
@@ -1358,16 +1493,13 @@ static int rp_prev_game_rect(s32 room, bbox2d *out)
  * not, -1 = that frame is not in the ring (or another level). */
 static int rp_prev_game_drew(s32 room)
 {
-    int i, j;
-    for (i = 0; i < RP_SLOTS; i++) {
-        const IpSnap *p = &s_ring[i];
-        if (!p->valid || p == S || p->frame + 1 != S->frame || p->portals != S->portals) { continue; }
-        for (j = 0; j < p->ndrawn; j++) {
-            if (p->d_room[j] == room) { return 1; }
-        }
-        return 0;
+    int j;
+    const IpRp *p = rp_prev_view();
+    if (p == NULL) { return -1; }
+    for (j = 0; j < p->ndrawn; j++) {
+        if (p->d_room[j] == room) { return 1; }
     }
-    return -1;
+    return 0;
 }
 
 static int rp_replay_index(s32 room)
@@ -1383,21 +1515,21 @@ static int rp_replay_index(s32 room)
  * the game's list for the CURRENT camera never drew. Such a room is simply
  * absent from the display list, so the in-between pass shows background where
  * the exact frame has wall. Counted per replay, taken by the pass loop. */
-static int s_extra_rooms;
 static unsigned s_cnt_extra;
 static u32 s_extra_vphys[IP_MAXEXTRA];   /* D583: vertex base of each extra room */
 static int s_extra_prev[IP_MAXEXTRA];    /* D583: previous snapshot drew it: 1 / 0 / -1 unknown */
+static int s_extra_view[IP_MAXEXTRA];    /* FORK-N11: the player whose view's replay found it */
 
 static void rp_replay_now(void)
 {
-    int i, extra = 0;
+    int i, extra = s_extra_base;   /* FORK-N11: after the earlier views' rooms in this pass */
     rp.V = s_cam.V;
     rp.ppos = s_cam.ppos;
     rp_run();
     s_replay_valid = 1;
     s_cnt_replays++;
     if (!s_cam.exact && S != NULL) {
-        s_replay_blend_pass = 1;
+        s_replay_blend_pass |= 1 << s_rpView;
         for (i = 0; i < rp.nrooms; i++) {
             int l, t, r, b;
             if (rp_game_index(rp.rooms[i].roomid) >= 0 || !rp_box_ok(&rp.rooms[i].bbox)) { continue; }
@@ -1409,28 +1541,32 @@ static void rp_replay_now(void)
                     const s32 room = rp.rooms[i].roomid;
                     s_extra_vphys[extra] = (room >= 0 && room < MAXROOMCOUNT) ? S->vphys[room] : 0;
                     s_extra_prev[extra] = rp_prev_game_drew(room);
+                    s_extra_view[extra] = S->player;   /* keyed by player, like the gfx layer's room sets */
                 }
                 extra++;
             }
         }
     }
     s_extra_rooms = extra;
-    if (extra) { s_cnt_extra++; }
+    if (extra > s_extra_base) { s_cnt_extra++; }
 }
 
+/* D583: bit v set = view v's replay ran at a blended camera in this pass (solo: bit 0). */
 int interpPortalReplayedThisPass(void)
 {
     return s_replay_blend_pass;
 }
 
-int interpPortalTakeExtraRooms(uint32_t *vphys, int *prevdrew, int max)
+int interpPortalTakeExtraRooms(uint32_t *vphys, int *prevdrew, int *view, int max)
 {
     int i, n = s_extra_rooms;
     for (i = 0; i < n && i < max && i < IP_MAXEXTRA; i++) {
         vphys[i] = s_extra_vphys[i];
         prevdrew[i] = s_extra_prev[i];
+        view[i] = s_extra_view[i];
     }
     s_extra_rooms = 0;
+    s_extra_base = 0;
     return n;
 }
 

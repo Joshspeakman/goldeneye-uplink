@@ -51,14 +51,26 @@ void interpPortalCounts(unsigned out[8]);
  * (SPSEGMENT_BG_VTX values) and whether the previous snapshot drew each
  * (1 / 0 / -1 unknown). */
 #define IP_MAXEXTRA 64
-int interpPortalTakeExtraRooms(uint32_t *vphys, int *prevdrew, int max);
-/* D583: 1 when this pass ran the portal replay at a blended camera (then the
- * REACH test above decides holes geometrically). */
+int interpPortalTakeExtraRooms(uint32_t *vphys, int *prevdrew, int *view, int max);
+/* D583: bit v set when view v's portal replay ran at a blended camera in this
+ * pass (solo: bit 0); then the REACH test above decides holes geometrically. */
 int interpPortalReplayedThisPass(void);
+/* FORK-N11: the world part of view `view` begins (split screen: the replay
+ * reads that view's snapshot from here on). */
+void interpPortalSelectView(int view);
 unsigned interpPortalExtraCount(void);
 /* D954: the drawn frame's plain perspective (props) and perspective*lookat
- * (rooms) as fixed-point Mtx words; 0 = unavailable (split-screen, menus). */
-int interpPortalCamMatrices(int32_t proj[16], int32_t room[16]);
+ * (rooms) of one view, as fixed-point Mtx words; 0 = unavailable (menus, no
+ * snapshot). View = the player's place in the frame's drawing order (0 in
+ * solo play and the network own-screen view; 0..players-1 in split screen,
+ * FORK-N11). */
+#define IP_MAXVIEWS 4
+int interpPortalCamMatrices(int view, int32_t proj[16], int32_t room[16]);
+/* FORK-N11: how many views the drawn frame's snapshot holds (0 = none). */
+int interpPortalViewCount(void);
+/* FORK-N11: the player (0..3) a view of the drawn frame belongs to. The drawing order is reshuffled every frame
+ * (player.c), so anything matched from one frame to the next is keyed by player, not by view. */
+int interpPortalViewPlayer(int view);
 
 /* D955: one on-screen model instance of the drawn frame (game-thread snapshot).
  * render_pos = the tick's joint matrix block (nmtx fixed-point Mtx, 64 bytes
@@ -74,13 +86,14 @@ typedef struct IpObjInst {
     int type;          /* PROP_TYPE_* */
     int rigid;         /* OBJ / DOOR / WEAPON prop (not a chr or its attachment) */
 } IpObjInst;
-/* D955: the drawn frame's instances; *origin = current_model_pos (the room
- * origin every view matrix is relative to), *serial = snapshot serial. 0 =
- * none (split-screen, menus, no snapshot). */
-int interpPortalObjInstances(const IpObjInst **out, float origin[3], unsigned *serial);
-/* FORK-N8: network own-screen view: stage this PC's player's camera and on-screen objects at the end of its
- * pass (port/src/netplay.c netplayPassEnd); the frame's send hook uses them. */
-void interpPortalCaptureViewPass(void);
+/* D955: one view's instances in the drawn frame; *origin = that player's
+ * current_model_pos (the room origin every view matrix is relative to),
+ * *serial = snapshot serial. 0 = none (menus, no snapshot). */
+int interpPortalObjInstances(int view, const IpObjInst **out, float origin[3], unsigned *serial);
+/* FORK-N8 / FORK-N11: stage the current player's camera and on-screen objects at the end of its pass, as view
+ * `view` of the frame (port/src/netplay.c netplayPassEnd): the network own-screen view stages its shown player as
+ * view 0; split screen stages every player at its place in the drawing order. The frame's send hook uses them. */
+void interpPortalCaptureViewPass(int view, int player);
 
 #ifdef __cplusplus
 }
