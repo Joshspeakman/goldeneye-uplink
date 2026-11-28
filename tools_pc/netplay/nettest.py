@@ -141,6 +141,64 @@ def lag_proxy(target_port: int, ms: float) -> int:
     return box["port"]
 
 
+def fault_proxy(target_port: int, mode: str, after: float) -> int:
+    """A local TCP proxy that breaks the FIRST connection through it `after` seconds in: "down" stops passing the
+    server's data to the game, "up" the game's to the server (both leave the connection open, as a stalled one
+    looks), "cut" closes it. Later connections (a reconnect) pass normally. Returns its port."""
+    ready = threading.Event()
+    box = {"count": 0}
+
+    async def pipe(reader, writer, state, direction):
+        n, end = 0, "eof"
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                if state["broken"] and mode == direction:
+                    continue                      # swallowed: the stall
+                writer.write(data)
+                n += len(data)
+        except (ConnectionError, OSError) as err:
+            end = type(err).__name__
+        finally:
+            if os.environ.get("FAULT_PROXY_DEBUG"):
+                print(f"fault proxy: connection {state['id']} {direction} ended ({end}) after {n} bytes", flush=True)
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def handle(reader, writer):
+        box["count"] += 1
+        first = box["count"] == 1
+        state = {"broken": False, "id": box["count"]}
+        up_r, up_w = await asyncio.open_connection("127.0.0.1", target_port)
+        for w in (writer, up_w):
+            w.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if first:
+            def fault():
+                state["broken"] = True
+                print(f"fault proxy: {mode} on the first connection", flush=True)
+                if mode == "cut":
+                    writer.close()
+                    up_w.close()
+            asyncio.get_running_loop().call_later(after, fault)
+        await asyncio.gather(pipe(reader, up_w, state, "up"), pipe(up_r, writer, state, "down"))
+
+    def main():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        server = loop.run_until_complete(asyncio.start_server(handle, "127.0.0.1", 0))
+        box["port"] = server.sockets[0].getsockname()[1]
+        ready.set()
+        loop.run_forever()
+
+    threading.Thread(target=main, daemon=True).start()
+    ready.wait()
+    return box["port"]
+
+
 def make_sandbox(work: Path, name: str, exe: Path, data: Path, ini_edits: list[str]) -> Path:
     box = work / name
     (box / "data").mkdir(parents=True, exist_ok=True)
@@ -296,6 +354,8 @@ def main():
     ap.add_argument("--ini", action="append", default=[])
     ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--lag", action="append", default=[])
+    ap.add_argument("--fault", action="append", default=[],
+                    help="<copy>:<down|up|cut>@<seconds>: break that copy's first connection to the server then (tests reconnect)")
     ap.add_argument("--show", action="store_true", help="leave the game windows visible")
     ap.add_argument("--server", default="", help="use a running match server (address:port) instead of starting one here")
     args = ap.parse_args()
@@ -307,6 +367,7 @@ def main():
     per_ini = {n: [e.split(":", 1)[1] for e in args.ini if e.split(":", 1)[0] in (n, "*")] for n in names}
     per_env = {n: dict(e.split(":", 1)[1].split("=", 1) for e in args.env if e.split(":", 1)[0] in (n, "*")) for n in names}
     lag = {e.split(":")[0]: float(e.split(":")[1]) for e in args.lag}
+    fault = {e.split(":")[0]: (e.split(":")[1].split("@")[0], float(e.split("@")[1])) for e in args.fault}
 
     if game_running(exe.name):
         print("a copy of the game is already running")
@@ -352,9 +413,9 @@ def main():
         for k in list(env):
             if k.startswith("GE_"):
                 del env[k]
-        game_port = lag_proxy(port, lag[n]) if n in lag else port
+        game_port = lag_proxy(port, lag[n]) if n in lag else fault_proxy(port, *fault[n]) if n in fault else port
         env.update({
-            "GE_NETJOIN": f"{server_host if n not in lag else '127.0.0.1'}:{game_port}",
+            "GE_NETJOIN": f"{server_host if n not in lag and n not in fault else '127.0.0.1'}:{game_port}",
             "GE_NETTOKEN": st["token"],
             "GE_NETSTATUS": str(status),
             "GE_NETOPTS": "seat={seat},seed={seed},len={length},weap={weapons},aim={aim},aspect={aspect},fov={fov}".format(seat=st["seat"], seed=st["seed"], **{k: v for k, v in cfg.items() if k != "seed"})

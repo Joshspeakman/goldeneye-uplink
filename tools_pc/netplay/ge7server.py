@@ -22,11 +22,13 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import secrets
 import struct
 import time
 
-PROTO = 3
+PROTO = 4                  # 4: the server says whom it waits for; a game can reconnect and resume; loading notices
+PROTOS = (3, 4)            # 3 = the 2026-11-27 beta, still served (it gets none of the 4 messages)
 MAGIC = b"GE7N"
 LOBBY_HELLO = b"GE7L\n"
 REC = 33
@@ -37,7 +39,12 @@ CODE_LEN = 6
 TICK_MS = 1000.0 / 60.0
 
 HELLO, WELCOME, READY, GO, INPUT, FRAME, CHECK, DESYNC, DROP, REFUSE, PING, PONG = range(1, 13)
-SIZE = {HELLO: 23, READY: 1, INPUT: 5 + REC, CHECK: 9, PONG: 5}    # what a game may send, with the type byte
+WAIT, LOADING, RESUME, BYE = 13, 14, 15, 16   # protocol 4: WAIT tick+missing-seat mask (to games); LOADING, RESUME
+                                               # last frame, BYE (from games: leaving on purpose)
+SIZE = {HELLO: 23, READY: 1, INPUT: 5 + REC, CHECK: 9, PONG: 5, LOADING: 1, RESUME: 5, BYE: 1}   # what a game may send
+HISTORY = 1200             # frames kept for a game that reconnects (20 s)
+QUIET_PLAY = 12            # seconds a game may send nothing before it is dropped (protocol 4: co-op too, outside loads)
+QUIET_LOAD = 90            # protocol 4: a game that said it is loading the next mission may be silent this long
 
 DEFAULT_CONFIG = {
     "stage": 1,          # multi_stage_setups index: 1 Temple .. 11 Egyptian
@@ -114,10 +121,39 @@ class Match:
         self.desyncs = 0
         self.over = False
         self.quiet_limit = 12         # seconds a game may send nothing before it is dropped
+        self.proto = [PROTO] * n      # each seat's protocol (all the same in a room: one build)
+        self.sent = {}                # tick -> the FRAME message, the last HISTORY ticks (protocol 4 resume)
+        self.loading_until = [0.0] * n   # protocol 4: a seat loading the next mission may be silent until then
+        # Tests only (nettest --server-fault): GE7_TEST_FAULT="<seat 1-4>:<down|up|cut>@<tick>" breaks that seat's
+        # first game connection from that tick: stops writing to it, ignores what it sends, or closes it.
+        self.fault = None
+        f = os.environ.get("GE7_TEST_FAULT", "")
+        if f:
+            seat_s, rest = f.split(":")
+            mode, at = rest.split("@")
+            self.fault = {"seat": int(seat_s) - 1, "mode": mode, "at": int(at), "writer": None, "done": False}
+
+    def faulty(self, seat, writer):
+        """Tests: is this connection the one the fault has broken?"""
+        f = self.fault
+        if f is None or seat != f["seat"] or self.tick < f["at"]:
+            return False
+        if f["writer"] is None:
+            return False
+        if writer is f["writer"] and f["mode"] == "cut" and not f["done"]:
+            f["done"] = True
+            log(f"room {self.room.code}: test fault: cutting player {seat + 1}'s connection at tick {self.tick}")
+            try:
+                writer.close()
+            except Exception:
+                pass
+        return writer is f["writer"]
 
     def send(self, seat, data):
         w = self.conn[seat]
         if w is not None:
+            if self.fault and self.faulty(seat, w) and self.fault["mode"] in ("down", "cut"):
+                return                    # tests: the stalled way down
             try:
                 w.write(data)
             except Exception:
@@ -177,10 +213,40 @@ class Match:
             if t >= self.delay and any(self.alive[s] and s not in got for s in range(self.n)):
                 return
             recs = b"".join(got.get(s, EMPTY_REC) for s in range(MAX_PLAYERS))
-            self.broadcast(struct.pack("<BI", FRAME, t) + recs)
+            msg = struct.pack("<BI", FRAME, t) + recs
+            self.broadcast(msg)
+            self.sent[t] = msg
+            self.sent.pop(t - HISTORY, None)
             self.inputs.pop(t, None)
             self.tick = t + 1
             self.advanced = time.monotonic()
+
+    def missing(self):
+        """Seats whose input the frame now due still needs."""
+        got = self.inputs.get(self.tick, {})
+        return [s for s in range(self.n) if self.alive[s] and s not in got]
+
+    def tell_waiting(self, now):
+        """Protocol 4: once a frame has waited a second, every second, tell the games whom it waits for, so a
+        game knows the server is there and does not give up while one player is slow or reconnecting."""
+        if not self.go or self.over or now - self.advanced < 1.0:
+            return
+        mask = sum(1 << s for s in self.missing())
+        if mask:
+            msg = struct.pack("<BIB", WAIT, self.tick, mask)
+            for s in range(self.n):
+                if self.proto[s] >= 4:
+                    self.send(s, msg)
+
+    def resume(self, seat, last):
+        """Protocol 4: a game reconnected having received frames up to `last`; send it the ones after."""
+        for t in range(last + 1, self.tick):
+            msg = self.sent.get(t)
+            if msg is None:
+                return False           # older than the history: it cannot catch up
+            self.send(seat, msg)
+        log(f"room {self.room.code}: player {seat + 1} reconnected and resumed from tick {last + 1} (now {self.tick})")
+        return True
 
     def drop(self, seat, why):
         if not self.alive[seat]:
@@ -442,28 +508,55 @@ class Server:
     # ---- match ------------------------------------------------------------
 
     async def game(self, reader, writer, first):
-        match, seat = None, -1
+        match, seat, bye, why = None, -1, False, "connection closed"
         try:
             hello = first + await reader.readexactly(SIZE[HELLO] - len(first))
             if hello[0] != HELLO or hello[1:5] != MAGIC:
                 return
-            if struct.unpack_from("<H", hello, 5)[0] != PROTO:
+            proto = struct.unpack_from("<H", hello, 5)[0]
+            if proto not in PROTOS:
                 writer.write(bytes([REFUSE, 1]))
                 await writer.drain()
                 return
             found = self.tokens.get(hello[7:23].decode("ascii", "replace"))
-            if found is None or found[0].conn[found[1]] is not None or not found[0].alive[found[1]]:
+            if found is None or not found[0].alive[found[1]]:
                 writer.write(bytes([REFUSE, 2]))
                 await writer.drain()
                 return
+            old = found[0].conn[found[1]]
+            if old is not None:
+                if proto < 4:              # protocol 3: one connection per seat
+                    writer.write(bytes([REFUSE, 2]))
+                    await writer.drain()
+                    return
+                try:                       # protocol 4: a reconnect replaces a connection that stopped working
+                    old.close()
+                except Exception:
+                    pass
             match, seat = found
+            if old is not None or match.go:
+                peer = writer.get_extra_info("peername")
+                log(f"room {match.room.code}: player {seat + 1} connected again from port {peer[1] if peer else '?'}"
+                    f"{' (replacing an open connection)' if old is not None else ''} at tick {match.tick}")
             match.conn[seat] = writer
+            match.proto[seat] = proto
+            if match.fault and match.fault["seat"] == seat and match.fault["writer"] is None:
+                match.fault["writer"] = writer          # tests: the first connection is the one that breaks
             writer.write(struct.pack("<BBBBQ", WELCOME, seat, match.n, match.delay, match.seed))
             while True:
                 kind = (await reader.readexactly(1))[0]
-                if kind not in SIZE or kind == HELLO:
+                if kind not in SIZE or kind == HELLO or (kind in (LOADING, RESUME, BYE) and proto < 4):
+                    why = f"unexpected message {kind}"
+                    break
+                if kind == BYE:
+                    bye = True
                     break
                 body = await reader.readexactly(SIZE[kind] - 1) if SIZE[kind] > 1 else b""
+                if match.conn[seat] is not writer:
+                    why = "replaced"
+                    break                  # replaced by a newer connection of the same game
+                if match.fault and match.faulty(seat, writer) and match.fault["mode"] == "up":
+                    continue               # tests: the stalled way up
                 if kind == READY:
                     match.ready[seat] = True
                     match.ready_at[seat] = time.monotonic()
@@ -472,18 +565,34 @@ class Server:
                     match.on_pong(seat, struct.unpack_from("<I", body)[0])
                 elif kind == INPUT:
                     tick = struct.unpack_from("<I", body)[0]
+                    match.loading_until[seat] = 0.0
                     if match.tick <= tick < match.tick + 1200:
                         match.inputs.setdefault(tick, {})[seat] = body[4:]
                         match.advance()
                 elif kind == CHECK:
                     tick, value = struct.unpack_from("<II", body)
                     match.on_check(seat, tick, value)
+                elif kind == LOADING:
+                    match.loading_until[seat] = time.monotonic() + QUIET_LOAD
+                elif kind == RESUME:
+                    if not match.resume(seat, struct.unpack_from("<I", body)[0]):
+                        why = "too far behind to resume"
+                        bye = True         # cannot catch up: dropped below, not kept
+                        break
                 await writer.drain()
-        except (ConnectionError, asyncio.IncompleteReadError):
-            pass
+        except (ConnectionError, asyncio.IncompleteReadError) as err:
+            why = f"connection closed ({type(err).__name__})"
         finally:
-            if match is not None:
-                match.drop(seat, "connection closed")
+            if match is not None and match.conn[seat] is writer:     # not when a reconnect replaced this connection
+                if match.proto[seat] >= 4 and match.go and not match.over and not bye:
+                    # Protocol 4, during a match: the seat stays for a reconnect (often the old connection is
+                    # closed first). A game that does not come back stops sending and is dropped by housekeeping.
+                    match.conn[seat] = None
+                    peer = writer.get_extra_info("peername")
+                    log(f"room {match.room.code}: player {seat + 1}'s connection from port {peer[1] if peer else '?'} ended at tick "
+                        f"{match.tick} ({why}); seat kept for a reconnect")
+                else:
+                    match.drop(seat, "left" if bye and why == "connection closed" else why)
             try:
                 writer.close()
             except Exception:
@@ -535,11 +644,15 @@ class Server:
                         for s in range(match.n):
                             if not match.ready[s]:
                                 match.drop(s, "did not load in two minutes")
-                elif now - match.advanced > match.quiet_limit:   # someone stopped sending
-                    got = match.inputs.get(match.tick, {})
-                    for s in range(match.n):
-                        if match.alive[s] and s not in got:
-                            match.drop(s, f"no input for {match.quiet_limit} seconds")
+                else:
+                    match.tell_waiting(now)
+                    v4 = all(p >= 4 for p in match.proto)
+                    limit = QUIET_PLAY if v4 else match.quiet_limit
+                    if now - match.advanced > limit:              # someone stopped sending
+                        for s in match.missing():
+                            if v4 and match.loading_until[s] > now:
+                                continue                          # loading the next mission: allowed QUIET_LOAD
+                            match.drop(s, f"no input for {now - match.advanced:.0f} seconds")
 
     async def pinger(self):
         while True:

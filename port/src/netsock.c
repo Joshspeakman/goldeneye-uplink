@@ -5,6 +5,7 @@
  * the plain C API in netsock.h. TCP with Nagle off: input-sync traffic is a
  * few bytes per tick and must arrive complete and in order. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -15,6 +16,7 @@ typedef SOCKET sock_t;
 #define sockClose closesocket
 #else
 #include <sys/types.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -55,7 +57,25 @@ static void setNoDelay(sock_t s)
 {
     int one = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+#ifdef SO_NOSIGPIPE
+    /* macOS: a send after the other side closed must fail with EPIPE, not raise
+     * SIGPIPE, whose default action ends the game without a word. */
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&one, sizeof one);
+#endif
 }
+
+/* Linux: the same per send (macOS has no MSG_NOSIGNAL in older SDKs; SO_NOSIGPIPE above). */
+#ifdef MSG_NOSIGNAL
+#define SEND_FLAGS MSG_NOSIGNAL
+#else
+#define SEND_FLAGS 0
+#endif
+
+/* How long a connect may take before this attempt counts as failed. The game
+ * thread calls it during boot and loading; a blocking connect to an address
+ * that never answers would hold the game for the system's timeout (21 s on
+ * Windows, longer on macOS). */
+#define CONNECT_TIMEOUT_MS 3000
 
 int netsockInit(void)
 {
@@ -109,14 +129,38 @@ netsock_t netsockConnect(const char *host, int port)
     if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return NETSOCK_NONE;
     sock_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (s == SOCK_BAD) { freeaddrinfo(res); return NETSOCK_NONE; }
-    if (connect(s, res->ai_addr, (int)res->ai_addrlen) != 0) {
-        freeaddrinfo(res);
-        sockClose(s);
-        return NETSOCK_NONE;
-    }
-    freeaddrinfo(res);
     setNoDelay(s);
     setNonBlocking(s, 1);
+    if (connect(s, res->ai_addr, (int)res->ai_addrlen) != 0) {
+#ifdef _WIN32
+        int pending = WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        int pending = errno == EINPROGRESS;
+#endif
+        int ok = 0;
+        if (pending) {
+            fd_set wr, ex;
+            struct timeval tv;
+            FD_ZERO(&wr);
+            FD_ZERO(&ex);
+            FD_SET(s, &wr);
+            FD_SET(s, &ex);
+            tv.tv_sec = CONNECT_TIMEOUT_MS / 1000;
+            tv.tv_usec = (CONNECT_TIMEOUT_MS % 1000) * 1000;
+            if (select((int)s + 1, NULL, &wr, &ex, &tv) > 0 && FD_ISSET(s, &wr) && !FD_ISSET(s, &ex)) {
+                int err = 0;
+                socklen_t len = sizeof err;
+                ok = getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &len) == 0 && err == 0;
+            }
+        }
+        if (!ok) {
+            freeaddrinfo(res);
+            sockClose(s);
+            return NETSOCK_NONE;
+        }
+    }
+    freeaddrinfo(res);
+    if (getenv("GE_NETTRACE")) fprintf(stderr, "netsock: connected %lld\n", (long long)s);
     return (netsock_t)s;
 }
 
@@ -125,7 +169,7 @@ int netsockSend(netsock_t sock, const void *buf, int len)
     const char *p = (const char *)buf;
     int spins = 0;
     while (len > 0) {
-        int n = send((sock_t)sock, p, len, 0);
+        int n = send((sock_t)sock, p, len, SEND_FLAGS);
         if (n > 0) { p += n; len -= n; spins = 0; continue; }
         if (n < 0 && wouldBlock() && ++spins < 20000) continue;   /* tiny packets: the buffer frees at once */
         return -1;
@@ -143,5 +187,6 @@ int netsockRecv(netsock_t sock, void *buf, int max)
 
 void netsockClose(netsock_t sock)
 {
+    if (getenv("GE_NETTRACE")) fprintf(stderr, "netsock: close %lld\n", (long long)sock);
     if (sock != NETSOCK_NONE) sockClose((sock_t)sock);
 }

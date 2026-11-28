@@ -73,13 +73,16 @@ extern void portContLatest(OSContPad *out);   /* libultra.c: the pad poll's late
 extern void videoRequestQuit(const char *why);
 
 #define NET_MAGIC   0x4E374547u   /* "GE7N" */
-#define NET_PROTO   3
+#define NET_PROTO   4             /* 4: WAIT, LOADING, RESUME (reconnect and resume during a match) */
 #define RING        512           /* ticks kept; must exceed delay + any lead */
 #define REC_BYTES   33            /* one player's record on the wire */
-#define WAIT_LOST_MS 20000
+#define WAIT_LOST_MS 20000        /* no data at all from the server this long during a match: it is gone */
+#define QUIET_MS     3000         /* no data this long (the server says every second whom it waits for): reconnect */
+#define RETRY_MS     2000         /* between reconnect attempts */
 
-enum { MSG_HELLO = 1, MSG_WELCOME, MSG_READY, MSG_GO, MSG_INPUT, MSG_FRAME, MSG_CHECK, MSG_DESYNC, MSG_DROP, MSG_REFUSE, MSG_PING, MSG_PONG, MSG_LAST = MSG_PONG };
-static const int kMsgSize[] = { 0, 23, 12, 1, 2, 5 + REC_BYTES, 5 + 4 * REC_BYTES, 9, 6, 2, 2, 5, 5 };   /* including the type byte */
+enum { MSG_HELLO = 1, MSG_WELCOME, MSG_READY, MSG_GO, MSG_INPUT, MSG_FRAME, MSG_CHECK, MSG_DESYNC, MSG_DROP, MSG_REFUSE, MSG_PING, MSG_PONG,
+       MSG_WAIT, MSG_LOADING, MSG_RESUME, MSG_BYE, MSG_LAST = MSG_BYE };
+static const int kMsgSize[] = { 0, 23, 12, 1, 2, 5 + REC_BYTES, 5 + 4 * REC_BYTES, 9, 6, 2, 2, 5, 5, 6, 1, 5, 1 };   /* including the type byte */
 
 enum { ROLE_OFFLINE = 0, ROLE_CLIENT };
 
@@ -133,8 +136,24 @@ static int s_optFixSeed;              /* tests: every load of a stage gets the s
 #define END_SETTLE_MAX 180            /* ticks the freeze waits at most for weapon switches to finish */
 #define END_LEAVE_GAP 120             /* ticks between "Start" and the "Start again" that leaves (two seconds: not a mashed button) */
 #define LOAD_GRACE_MS 60000
+/* What reached this game from the server, for the "waiting" and "lost" lines: a
+ * starved seat then shows whether its frames ever reached the socket. */
+static long s_rxBytes;                /* bytes received from the server */
+static long s_lastFrame = -1;         /* highest frame tick received */
+static char s_lostWhy[96];            /* why the server was lost during a match ("" = it was not) */
+static int s_gaveUp;                  /* serverLost ran: no more attempts */
+/* Reconnect and resume (protocol 4): a connection that breaks or goes quiet
+ * during a match is replaced; the server sends the frames after the last one
+ * received, and this game sends its inputs again from there. */
+static Uint32 s_lastRx;               /* when data last arrived */
+static int s_waitMine;                /* the server says it waits for this game's own input */
+static Uint32 s_waitMineSince;
+static int s_reconnects;
+static netsock_t s_staleSock = NETSOCK_NONE;   /* a broken connection, closed once its replacement is open */
+static struct { long tick; unsigned char bytes[REC_BYTES]; } s_sent[RING];   /* inputs sent, by target tick */
 struct rec;
 static void reportTick(const struct rec *recs);
+static void serverSend(const unsigned char *msg, int len);
 
 static int s_port;
 static char s_joinHost[128];
@@ -441,6 +460,11 @@ void netplayStageLoad(int stage)
          * difficulty stays as it was set at boot). */
         extern void set_solo_and_ptr_briefing(LEVELID stage);
         set_solo_and_ptr_briefing((LEVELID)stage);
+        /* The server lets a loading game be silent longer than a playing one. */
+        {
+            unsigned char m = MSG_LOADING;
+            serverSend(&m, 1);
+        }
     }
     if (s_optCoop) {
         /* A network mission uses no save file: -level_XX selects folder 1, which is
@@ -665,25 +689,112 @@ static void getRec(const unsigned char *p, struct rec *r)
     for (int i = 0; i < 4; i++) r->x.aim[i] = getF(p + 17 + i * 4);
 }
 
+/* Gives up on the server for good. During a match the match ends and the game
+ * goes back to the launcher with the reason, instead of playing on with every
+ * player standing still. */
 static void serverLost(const char *why)
 {
+    if (s_gaveUp) return;
+    if (!s_alive && s_tick < 0) return;      /* before a match: only a live connection can be lost */
+    s_gaveUp = 1;
+    if (s_alive) netsockClose(s_sock);
+    if (s_staleSock != NETSOCK_NONE) { netsockClose(s_staleSock); s_staleSock = NETSOCK_NONE; }
+    s_alive = 0;
+    s_sock = NETSOCK_NONE;
+    sysLogPrintf(LOG_ERROR, "netplay: lost the match server (%s) at tick %ld; last frame received %ld, %ld bytes received, %d unparsed, %d reconnects",
+                 why, s_tick, s_lastFrame, s_rxBytes, s_rxLen, s_reconnects);
+    status("error", why);
+    if (s_tick >= 0) {
+        snprintf(s_lostWhy, sizeof s_lostWhy, "lost the match server (%s)", why);
+        s_matchOver = 1;
+    }
+}
+
+/* The connection stopped working. Before a match that is the end of it; during
+ * one, waitForTick opens a new connection and resumes. */
+static void connectionBroke(const char *why)
+{
+    if (s_tick < 0 || s_gaveUp) { serverLost(why); return; }
     if (!s_alive) return;
     s_alive = 0;
-    netsockClose(s_sock);
+    /* Not closed yet: closed once the replacement is open. A socket closed and
+     * opened again at once can get the same handle on Windows, and then the
+     * new connection was seen ending right after the resume (no close of ours). */
+    if (s_staleSock != NETSOCK_NONE) netsockClose(s_staleSock);
+    s_staleSock = s_sock;
     s_sock = NETSOCK_NONE;
-    sysLogPrintf(LOG_ERROR, "netplay: lost the match server (%s)", why);
-    status("error", why);
+    sysLogPrintf(LOG_WARNING, "netplay: the connection to the match server stopped working (%s) at tick %ld; last frame received %ld; reconnecting",
+                 why, s_tick, s_lastFrame);
 }
 
 static void serverSend(const unsigned char *msg, int len)
 {
-    if (s_alive && netsockSend(s_sock, msg, len) != 0) serverLost("send failed");
+    if (s_alive && netsockSend(s_sock, msg, len) != 0) connectionBroke("send failed");
+}
+
+/* Leaving on purpose: the server drops this seat at once instead of holding it
+ * for a reconnect, so nobody waits for this game. */
+static void sayBye(void)
+{
+    unsigned char m = MSG_BYE;
+    if (s_alive) netsockSend(s_sock, &m, 1);
+}
+
+static void sendHello(void)
+{
+    unsigned char m[23];
+    m[0] = MSG_HELLO;
+    put32(m + 1, NET_MAGIC);
+    m[5] = (unsigned char)NET_PROTO;
+    m[6] = 0;
+    memcpy(m + 7, s_token, 16);
+    serverSend(m, sizeof m);
+}
+
+/* Protocol 4: a new connection for the same seat. The server replays the
+ * frames after the last one received; the inputs it may have missed are sent
+ * again (it keeps the first copy of each). */
+static int reconnect(void)
+{
+    netsock_t s = netsockConnect(s_joinHost, s_port);
+    unsigned char r[5];
+    /* runTick sends the input for tick + delay before it waits for tick's frame,
+     * so every input up to and including s_tick + s_delay may have been lost */
+    long from = s_lastFrame + 1, to = s_tick + s_delay + 1, resent = 0;
+
+    if (s == NETSOCK_NONE) return 0;
+    s_sock = s;
+    s_alive = 1;
+    s_rxLen = 0;
+    s_waitMine = 0;
+    s_lastRx = SDL_GetTicks();
+    sendHello();
+    r[0] = MSG_RESUME;
+    put32(r + 1, (u32)s_lastFrame);
+    serverSend(r, sizeof r);
+    if (s_staleSock != NETSOCK_NONE) { netsockClose(s_staleSock); s_staleSock = NETSOCK_NONE; }
+    for (long t = from; t < to && s_alive; t++) {
+        int i = (int)(t % RING);
+        unsigned char m[5 + REC_BYTES];
+        if (s_sent[i].tick != t) continue;
+        m[0] = MSG_INPUT;
+        put32(m + 1, (u32)t);
+        memcpy(m + 5, s_sent[i].bytes, REC_BYTES);
+        serverSend(m, sizeof m);
+        resent++;
+    }
+    if (!s_alive) return 0;
+    s_reconnects++;
+    sysLogPrintf(LOG_INFO, "netplay: reconnected to the match server (%d so far), resuming after frame %ld, %ld inputs sent again",
+                 s_reconnects, s_lastFrame, resent);
+    return 1;
 }
 
 static void handleMsg(const unsigned char *m)
 {
     switch (m[0]) {
     case MSG_WELCOME:
+        if (s_tick >= 0) break;              /* the answer to a reconnect: the seat is the same */
         s_mySlot = m[1];
         s_players = m[2];
         s_delay = m[3];
@@ -710,6 +821,17 @@ static void handleMsg(const unsigned char *m)
         int i = (int)(tick % RING);
         for (int s = 0; s < MAXCONTROLLERS; s++) getRec(m + 5 + s * REC_BYTES, &s_frame[i][s]);
         s_frameTick[i] = tick;
+        if (tick > s_lastFrame) s_lastFrame = tick;
+        s_waitMine = 0;
+        break;
+    }
+    case MSG_WAIT: {
+        /* The server holds a frame and says whose input it lacks. Whatever it
+         * says, it is there. When it lacks this game's own, sent earlier, the way
+         * up stopped working: waitForTick reconnects after a while. */
+        int mine = (m[5] >> s_mySlot) & 1;
+        if (mine && !s_waitMine) s_waitMineSince = SDL_GetTicks();
+        s_waitMine = mine;
         break;
     }
     case MSG_DESYNC:
@@ -730,14 +852,25 @@ static void handleMsg(const unsigned char *m)
     }
 }
 
+static int netTraceOn(void)          /* GE_NETTRACE=1: every receive and connection step in the log (tests) */
+{
+    static int on = -1;
+    if (on < 0) on = getenv("GE_NETTRACE") != NULL;
+    return on;
+}
+
 static void pump(void)
 {
     while (s_alive) {
         int n = netsockRecv(s_sock, s_rx + s_rxLen, (int)sizeof s_rx - s_rxLen);
         int off = 0;
-        if (n < 0) { serverLost("connection closed"); break; }
+        if (netTraceOn() && s_reconnects > 0 && n != 0)
+            sysLogPrintf(LOG_INFO, "nettrace: recv %d (sock %lld, rxLen %d, tick %ld)", n, (long long)s_sock, s_rxLen, s_tick);
+        if (n < 0) { connectionBroke("connection closed"); break; }
         if (n == 0) break;
         s_rxLen += n;
+        s_rxBytes += n;
+        s_lastRx = SDL_GetTicks();
         while (s_alive && off < s_rxLen) {
             int type = s_rx[off];
             if (type < MSG_HELLO || type > MSG_LAST) { serverLost("bad data"); break; }
@@ -754,19 +887,12 @@ static void pump(void)
 /* Connects in the background of boot and loading: one attempt per call. */
 static void connectStep(void)
 {
-    unsigned char m[23];
-
     if (s_role != ROLE_CLIENT || s_helloSent || s_refused) return;
     s_sock = netsockConnect(s_joinHost, s_port);
     if (s_sock == NETSOCK_NONE) return;
     s_alive = 1;
     s_helloSent = 1;
-    m[0] = MSG_HELLO;
-    put32(m + 1, NET_MAGIC);
-    m[5] = (unsigned char)NET_PROTO;
-    m[6] = 0;
-    memcpy(m + 7, s_token, 16);
-    serverSend(m, sizeof m);
+    sendHello();
     sysLogPrintf(LOG_INFO, "netplay: connected to the match server");
 }
 
@@ -829,7 +955,8 @@ static void matchStart(void)
 {
     s_players = (int)getPlayerCount();
     s_desyncs = s_drops = s_lateTicks = 0;
-    for (int i = 0; i < RING; i++) s_frameTick[i] = -1;
+    for (int i = 0; i < RING; i++) { s_frameTick[i] = -1; s_sent[i].tick = -1; }
+    s_lastRx = SDL_GetTicks();
     if (s_role == ROLE_CLIENT) clientReady();
     if (s_role == ROLE_OFFLINE) {
         if (!s_haveSeedEnv) s_seed = s_fuzzSeed;
@@ -866,24 +993,64 @@ static u32 stateHash(void)
     return mix(h ^ netplayWorldHash(NULL));
 }
 
-/* Blocks the game thread until this tick's frame is here. */
+/* How long ticks waited for their frame, for tuning the input delay: a match
+ * whose ticks almost never wait could run with a shorter delay, one that
+ * waits often needs a longer one. Logged with the match's last line. */
+static const int kWaitEdges[] = { 2, 6, 17, 50, 200 };      /* ms: <2, 2-6, 6-17, 17-50, 50-200, >=200 */
+#define WAIT_BUCKETS 6
+static long s_waitHist[WAIT_BUCKETS];
+
+static void waitHistLog(void)
+{
+    sysLogPrintf(LOG_INFO, "netplay: tick waits for the frame: <2 ms %ld, 2-6 ms %ld, 6-17 ms %ld, 17-50 ms %ld, 50-200 ms %ld, 200+ ms %ld (delay %d)",
+                 s_waitHist[0], s_waitHist[1], s_waitHist[2], s_waitHist[3], s_waitHist[4], s_waitHist[5], s_delay);
+}
+
+/* Blocks the game thread until this tick's frame is here. A connection that
+ * breaks or goes quiet is replaced (reconnect); the server is given up only
+ * after WAIT_LOST_MS with no data at all, and not while a load's grace lasts. */
 static void waitForTick(long tick)
 {
-    Uint32 start = SDL_GetTicks();
+    Uint32 start = SDL_GetTicks(), lastTry = 0;
     int warned = 0;
     for (;;) {
-        pump();
+        Uint32 now;
+        if (s_alive) pump();
         if (s_frameTick[tick % RING] == tick) {
-            if (SDL_GetTicks() - start > 6) s_lateTicks++;
+            Uint32 waited = SDL_GetTicks() - start;
+            int b = 0;
+            while (b < WAIT_BUCKETS - 1 && waited >= (Uint32)kWaitEdges[b]) b++;
+            s_waitHist[b]++;
+            if (waited > 6) s_lateTicks++;
             return;
         }
-        if (!s_alive) return;
-        if (!warned && SDL_GetTicks() - start > 3000) {
+        if (s_gaveUp) return;
+        now = SDL_GetTicks();
+        if (!warned && now - start > 3000) {
             warned = 1;
-            sysLogPrintf(LOG_WARNING, "netplay: waiting on the network at tick %ld", tick);
+            sysLogPrintf(LOG_WARNING, "netplay: waiting on the network at tick %ld; last frame received %ld, %ld bytes received, %d unparsed%s",
+                         tick, s_lastFrame, s_rxBytes, s_rxLen, s_waitMine ? "; the server is waiting for this game's input" : "");
             status("playing", "waiting on the network");
         }
-        if (SDL_GetTicks() - start > WAIT_LOST_MS && (Sint32)(SDL_GetTicks() - s_graceUntil) > 0) {
+        {
+            static Uint32 lastTrace;
+            if (netTraceOn() && s_reconnects > 0 && now - lastTrace >= 1000) {
+                lastTrace = now;
+                sysLogPrintf(LOG_INFO, "nettrace: waiting tick %ld: alive %d, sock %lld, %u ms since data, waitMine %d, last try %u ms ago",
+                             tick, s_alive, (long long)s_sock, (unsigned)(now - s_lastRx), s_waitMine, (unsigned)(now - lastTry));
+            }
+        }
+        /* Signed differences: reconnect() stamps s_lastRx after `now` was read, and an
+         * unsigned now - s_lastRx then wrapped to a huge age: the game gave up on the
+         * server the moment it reconnected (whenever the clock moved during the connect). */
+        if ((Sint32)(now - lastTry) > RETRY_MS
+            && (!s_alive || (Sint32)(now - s_lastRx) > QUIET_MS || (s_waitMine && (Sint32)(now - s_waitMineSince) > QUIET_MS))) {
+            lastTry = now;
+            if (s_alive) connectionBroke(s_waitMine ? "the server did not get this game's input" : "no data for 3 seconds");
+            reconnect();
+            now = SDL_GetTicks();
+        }
+        if ((Sint32)(now - s_lastRx) > WAIT_LOST_MS && (Sint32)(now - s_graceUntil) > 0) {
             serverLost("no data for 20 seconds");
             return;
         }
@@ -903,6 +1070,8 @@ static void runTick(struct rec *recs)
         m[0] = MSG_INPUT;
         put32(m + 1, (u32)(t + s_delay));
         putRec(m + 5, &mine);
+        s_sent[(t + s_delay) % RING].tick = t + s_delay;          /* kept for a reconnect */
+        memcpy(s_sent[(t + s_delay) % RING].bytes, m + 5, REC_BYTES);
         serverSend(m, sizeof m);
         if ((t & 31) == 0) {
             unsigned char c[9];
@@ -942,9 +1111,12 @@ static s32 netPlayback(struct contsample *samples, s32 last)
         if (s_tick >= 0) {
             sysLogPrintf(LOG_INFO, "netplay: match ended after %ld ticks (%.1f per second); %ld mismatches reported, %ld ticks waited on the network",
                          s_tick, s_tick * 1000.0 / (double)(SDL_GetTicks() - s_matchStartMs + 1), s_desyncs, s_lateTicks);
+            waitHistLog();
             if (s_role == ROLE_CLIENT) {
-                status("ended", "");
-                if (s_alive) { netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
+                if (s_lostWhy[0]) status("error", s_lostWhy);       /* the launcher shows why the match stopped */
+                else status("ended", "");
+                if (s_alive) { sayBye(); netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
+                if (s_staleSock != NETSOCK_NONE) { netsockClose(s_staleSock); s_staleSock = NETSOCK_NONE; }
                 s_matchOver = 1;
                 s_tick = -1;
                 videoRequestQuit("network match over");   /* back to the launcher's lobby */
@@ -1320,7 +1492,9 @@ void netplayShutdown(void)
     if (s_tick >= 0) {
         sysLogPrintf(LOG_INFO, "netplay: stopped at tick %ld (%.1f per second); %ld mismatches reported, %ld ticks waited on the network",
                      s_tick, s_tick * 1000.0 / (double)(SDL_GetTicks() - s_matchStartMs + 1), s_desyncs, s_lateTicks);
+        waitHistLog();
         status("ended", "the game was closed");
     }
-    if (s_alive) { netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
+    if (s_alive) { sayBye(); netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
+    if (s_staleSock != NETSOCK_NONE) { netsockClose(s_staleSock); s_staleSock = NETSOCK_NONE; }
 }
