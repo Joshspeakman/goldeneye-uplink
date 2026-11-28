@@ -579,12 +579,17 @@ class Server:
                         why = "too far behind to resume"
                         bye = True         # cannot catch up: dropped below, not kept
                         break
-                await writer.drain()
+                if proto < 4:
+                    await writer.drain()
+                # Protocol 4: no drain here. A drain raises when the game has just closed after its BYE,
+                # before the BYE is read; then the seat was kept as if the connection had broken, and
+                # everyone waited 12 s for a player who had quit. Frames are small; nothing needs pacing.
         except (ConnectionError, asyncio.IncompleteReadError) as err:
             why = f"connection closed ({type(err).__name__})"
         finally:
             if match is not None and match.conn[seat] is writer:     # not when a reconnect replaced this connection
-                if match.proto[seat] >= 4 and match.go and not match.over and not bye:
+                others = any(match.alive[s] for s in range(match.n) if s != seat)
+                if match.proto[seat] >= 4 and match.go and not match.over and not bye and others:
                     # Protocol 4, during a match: the seat stays for a reconnect (often the old connection is
                     # closed first). A game that does not come back stops sending and is dropped by housekeeping.
                     match.conn[seat] = None

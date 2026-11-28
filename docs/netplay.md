@@ -79,8 +79,14 @@ A network match always uses the Modern control scheme, and controller rumble is 
 Each PC runs the whole match itself. Your game sends only your controls; the match server joins everyone's
 controls for a tick and sends them back, and each game advances when they arrive. What you press takes effect a
 few ticks later (the input delay, chosen from the measured connection when the match starts: 2 ticks on a local
-network, about 6 on a typical internet line). If one player's connection stalls, everyone waits for it; a player
-who is gone for 12 seconds is dropped and their character stands still.
+network, about 6 on a typical internet line). If one player's connection stalls, everyone waits for it.
+
+When a connection stops working during a match (nothing arrives for 3 seconds, or the server says it is still
+waiting for your controls), your game opens a new connection by itself and the server sends what you missed; the
+others wait a few seconds and play goes on in step. A player who does not come back within 12 seconds is dropped
+and their character stands still (in co-op, a player loading the next mission may take up to 90 seconds). A
+player who quits is dropped at once. If your game hears nothing at all from the server for 20 seconds, the match
+ends and the launcher says why.
 
 The games compare a checksum of the match every half second. If they ever differ the log says `DESYNC`, and the
 room says so after the match: that means the builds or game files are not the same, or there is a bug.

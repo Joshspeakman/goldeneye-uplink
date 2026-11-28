@@ -164,6 +164,70 @@ netsock_t netsockConnect(const char *host, int port)
     return (netsock_t)s;
 }
 
+/* A connect that never waits: Begin starts it (NETSOCK_NONE if it failed at
+ * once), Check says whether it has finished: 1 connected, 0 still going, -1
+ * failed (the socket is then closed). For the game thread during boot and
+ * loading, where a waiting connect would stall the frames. */
+netsock_t netsockConnectBegin(const char *host, int port)
+{
+    if (netsockInit() != 0) return NETSOCK_NONE;
+    char portstr[16];
+    struct addrinfo hints, *res = NULL;
+    snprintf(portstr, sizeof portstr, "%d", port);
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return NETSOCK_NONE;
+    sock_t s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s == SOCK_BAD) { freeaddrinfo(res); return NETSOCK_NONE; }
+    setNoDelay(s);
+    setNonBlocking(s, 1);
+    if (connect(s, res->ai_addr, (int)res->ai_addrlen) != 0) {
+#ifdef _WIN32
+        int pending = WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+        int pending = errno == EINPROGRESS;
+#endif
+        if (!pending) { freeaddrinfo(res); sockClose(s); return NETSOCK_NONE; }
+    }
+    freeaddrinfo(res);
+    return (netsock_t)s;
+}
+
+int netsockConnectCheck(netsock_t sock)
+{
+    sock_t s = (sock_t)sock;
+    fd_set wr, ex;
+    struct timeval tv = { 0, 0 };
+    FD_ZERO(&wr);
+    FD_ZERO(&ex);
+    FD_SET(s, &wr);
+    FD_SET(s, &ex);
+    int r = select((int)s + 1, NULL, &wr, &ex, &tv);
+    if (r == 0) return 0;
+    if (r > 0 && FD_ISSET(s, &wr) && !FD_ISSET(s, &ex)) {
+        int err = 0;
+        socklen_t len = sizeof err;
+        if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&err, &len) == 0 && err == 0) {
+            if (getenv("GE_NETTRACE")) fprintf(stderr, "netsock: connected %lld\n", (long long)s);
+            return 1;
+        }
+    }
+    sockClose(s);
+    return -1;
+}
+
+/* After a last message: no more sending (FIN after it), so the other side reads
+ * the message before it sees the connection end. */
+void netsockShutdownSend(netsock_t sock)
+{
+#ifdef _WIN32
+    if (sock != NETSOCK_NONE) shutdown((sock_t)sock, SD_SEND);
+#else
+    if (sock != NETSOCK_NONE) shutdown((sock_t)sock, SHUT_WR);
+#endif
+}
+
 int netsockSend(netsock_t sock, const void *buf, int len)
 {
     const char *p = (const char *)buf;

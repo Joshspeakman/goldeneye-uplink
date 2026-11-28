@@ -738,7 +738,9 @@ static void serverSend(const unsigned char *msg, int len)
 static void sayBye(void)
 {
     unsigned char m = MSG_BYE;
-    if (s_alive) netsockSend(s_sock, &m, 1);
+    if (!s_alive) return;
+    netsockSend(s_sock, &m, 1);
+    netsockShutdownSend(s_sock);      /* the BYE arrives before the end of the connection */
 }
 
 static void sendHello(void)
@@ -885,16 +887,43 @@ static void pump(void)
     }
 }
 
-/* Connects in the background of boot and loading: one attempt per call. */
+/* Connects in the background of boot and loading without ever waiting: a
+ * connect is started, then checked on every call; one that has not finished in
+ * 3 s is abandoned, and a new attempt starts at most once a second. (A waiting
+ * connect to an address that does not answer held the game thread 3 s a call.) */
+#define CONNECT_GIVE_UP_MS 20000
+static netsock_t s_pending = NETSOCK_NONE;
+static Uint32 s_pendingSince, s_lastAttempt, s_firstAttempt;
+static int s_attempts;
+
 static void connectStep(void)
 {
+    Uint32 now = SDL_GetTicks();
+    int r;
+
     if (s_role != ROLE_CLIENT || s_helloSent || s_refused) return;
-    s_sock = netsockConnect(s_joinHost, s_port);
-    if (s_sock == NETSOCK_NONE) return;
+    if (s_pending == NETSOCK_NONE) {
+        if (s_attempts > 0 && (Sint32)(now - s_lastAttempt) < 1000) return;
+        if (s_attempts == 0) s_firstAttempt = now;
+        s_attempts++;
+        s_lastAttempt = s_pendingSince = now;
+        if (s_attempts % 5 == 0)
+            sysLogPrintf(LOG_WARNING, "netplay: still trying to reach the match server %s:%d (%d attempts)", s_joinHost, s_port, s_attempts);
+        s_pending = netsockConnectBegin(s_joinHost, s_port);
+        if (s_pending == NETSOCK_NONE) return;
+    }
+    r = netsockConnectCheck(s_pending);
+    if (r == 0) {
+        if ((Sint32)(now - s_pendingSince) > 3000) { netsockClose(s_pending); s_pending = NETSOCK_NONE; }
+        return;
+    }
+    if (r < 0) { s_pending = NETSOCK_NONE; return; }     /* refused or unreachable; closed by the check */
+    s_sock = s_pending;
+    s_pending = NETSOCK_NONE;
     s_alive = 1;
     s_helloSent = 1;
     sendHello();
-    sysLogPrintf(LOG_INFO, "netplay: connected to the match server");
+    sysLogPrintf(LOG_INFO, "netplay: connected to the match server%s", s_attempts > 1 ? " (after retrying)" : "");
 }
 
 /* ---- match start ---------------------------------------------------------- */
@@ -908,21 +937,29 @@ static int matchLive(void)
 /* The stage is loaded: tell the server and wait until every PC is. */
 static void clientReady(void)
 {
-    Uint32 start = SDL_GetTicks(), lastTry = 0;
+    Uint32 start = SDL_GetTicks();
     unsigned char m = MSG_READY;
     int sent = 0;
 
     status("waiting", "waiting for the other players");
     for (;;) {
-        if (!s_helloSent && SDL_GetTicks() - lastTry > 500) { lastTry = SDL_GetTicks(); connectStep(); }
+        if (!s_helloSent) connectStep();
         pump();
         if (s_helloSent && !s_alive) break;
         if (s_welcome && !sent) { serverSend(&m, 1); sent = 1; sysLogPrintf(LOG_INFO, "netplay: stage loaded, waiting for the other players"); }
         if (s_go) break;
-        if (SDL_GetTicks() - start > 240000) { serverLost("no start signal from the match server in 4 minutes"); break; }
+        if (!s_helloSent && (Sint32)(SDL_GetTicks() - (s_attempts ? s_firstAttempt : start)) > CONNECT_GIVE_UP_MS) break;
+        if ((Sint32)(SDL_GetTicks() - start) > 240000) { serverLost("no start signal from the match server in 4 minutes"); break; }
         SDL_Delay(2);
     }
-    if (!s_helloSent) { sysLogPrintf(LOG_ERROR, "netplay: could not reach the match server"); status("error", "could not reach the match server"); }
+    if (!s_helloSent) {
+        char why[200];
+        if (s_pending != NETSOCK_NONE) { netsockClose(s_pending); s_pending = NETSOCK_NONE; }
+        snprintf(why, sizeof why, "could not reach the match server (%s:%d did not answer)", s_joinHost, s_port);
+        sysLogPrintf(LOG_ERROR, "netplay: %s", why);
+        status("error", why);
+        videoRequestQuit("could not reach the match server");    /* back to the launcher, which shows why */
+    }
     if (!s_go) { s_role = ROLE_OFFLINE; s_matchOver = 1; return; }
     if (s_players != getPlayerCount())
         sysLogPrintf(LOG_ERROR, "netplay: the match has %d players, this game loaded %d; the PCs will not stay in step",
@@ -1501,4 +1538,5 @@ void netplayShutdown(void)
     }
     if (s_alive) { sayBye(); netsockClose(s_sock); s_sock = NETSOCK_NONE; s_alive = 0; }
     if (s_staleSock != NETSOCK_NONE) { netsockClose(s_staleSock); s_staleSock = NETSOCK_NONE; }
+    if (s_pending != NETSOCK_NONE) { netsockClose(s_pending); s_pending = NETSOCK_NONE; }
 }
