@@ -61,6 +61,7 @@
 #include "fr.h"
 #include "textrelated.h"
 #include "hudaspect.h"
+void portLatencyActivity(int on);   /* mac_activity.c */
 
 /* OSContPad has a field called errno; SDL.h pulls in the C library macro of
  * the same name. This file never uses the C one. */
@@ -966,6 +967,7 @@ static void matchStart(void)
     stageBegin();
     s_matchStartMs = SDL_GetTicks();
     sysLogPrintf(LOG_INFO, "netplay: match started, %d players, this PC is player %d, input delay %d ticks, tick 0", s_players, s_mySlot + 1, s_delay);
+    if (s_role != ROLE_OFFLINE) portLatencyActivity(1);      /* macOS: no App Nap for a network match (mac_activity.c) */
     status("playing", "");
 }
 
@@ -1111,6 +1113,7 @@ static s32 netPlayback(struct contsample *samples, s32 last)
         if (s_tick >= 0) {
             sysLogPrintf(LOG_INFO, "netplay: match ended after %ld ticks (%.1f per second); %ld mismatches reported, %ld ticks waited on the network",
                          s_tick, s_tick * 1000.0 / (double)(SDL_GetTicks() - s_matchStartMs + 1), s_desyncs, s_lateTicks);
+            portLatencyActivity(0);
             waitHistLog();
             if (s_role == ROLE_CLIENT) {
                 if (s_lostWhy[0]) status("error", s_lostWhy);       /* the launcher shows why the match stopped */
@@ -1488,6 +1491,7 @@ void netplayGameTick(void)
 /* Exit path: a short summary for the log. */
 void netplayShutdown(void)
 {
+    portLatencyActivity(0);
     if (s_mode != 1) return;
     if (s_tick >= 0) {
         sysLogPrintf(LOG_INFO, "netplay: stopped at tick %ld (%.1f per second); %ld mismatches reported, %ld ticks waited on the network",

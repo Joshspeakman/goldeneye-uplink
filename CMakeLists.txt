@@ -536,6 +536,10 @@ list(APPEND LIBS "${EXTRA_LIBRARIES}")
 if(WIN32)
   list(APPEND LIBS ws2_32)
 endif()
+# macOS: NSProcessInfo activities through the Objective-C runtime (port/src/mac_activity.c).
+if(APPLE)
+  list(APPEND LIBS objc "-framework Foundation")
+endif()
 
 # ----------------------------------------------------------------------------
 # Sources
