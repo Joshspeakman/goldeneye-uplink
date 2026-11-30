@@ -153,7 +153,7 @@ D284 was never a rule-2 question in the first place; don't fold it
 into this catalogue's "looks like game logic, is really ABI"
 framing — it never looked like game logic to begin with.
 - **Open landmine:** raw hardcoded-offset accessors into `struct player`
-  / `struct hand`; see `docs/dev/AUDIT-M6-player-offsets.md`.
+  / `struct hand`; see `the dev note AUDIT-M6-player-offsets`.
 - **D126 corollary; a trailing runtime list pointer in a ROM-serialized
   record.** If a fixed-size ROM record ends with a `T *next` (or `*child`,
   `*parent`) that game code *writes* while walking the setup stream
@@ -457,7 +457,7 @@ through a converter or a runtime bswap fixup reads scrambled.
   `src/game/othermodemicrocode.c`) is a real, checkable difference in
   *resolution* path worth ruling in/out early; but both funnel into the
   same `texLoadFromDisplayList`→`texLoad` call, so it is a weaker lead than
-  the compression-method one. See `docs/dev/findings.md` D219 for the full
+  the compression-method one. See `the finding log` D219 for the full
   writeup and an env-gated (`GE_D219RAW`) diagnostic left in the tree to
   check this on the next session that can capture runtime output.
 - **D157; a small value in the LOW BYTE of a BE `s32` word, read as `s8` at
@@ -810,7 +810,7 @@ through a converter or a runtime bswap fixup reads scrambled.
   (`src/game/tex.c:503,519`) always calls with a literal `width=1`; a
   software-RDP approximation that may not correctly reproduce hardware
   LOADTLUT byte-addressing for this width=1 special case. See
-  `docs/dev/findings.md` §D217 "M-88" for the full trace + empirical
+  `the finding log` §D217 "M-88" for the full trace + empirical
   `GE_TEXDUMP` repro (BUNKER1 `pal[0]=0001` vs FACILITY `pal[0]=1a00`,
   exact match to the originally reported bytes).
 - **RC3 / D167; GL `GL_REPEAT` wraps at the uploaded image size; the N64 RDP
@@ -957,7 +957,7 @@ through a converter or a runtime bswap fixup reads scrambled.
   wide-pixel store in the five functions above; CI/I4/I8/IA4/IA8 (single
   byte, no byte order) untouched. The intermediate history (M-113's blanket
   swap regressing muzzle flash/ammo HUD (M-114), reverted to identity, then
-  M-115's format-scoped re-application) is in `docs/dev/findings.md` D219.
+  M-115's format-scoped re-application) is in `the finding log` D219.
 
 - **The tile's declared format is not the source data's format when GE's
   custom ucode transforms TMEM at load time (D229).** `texSelect`
@@ -1569,7 +1569,6 @@ Frame interpolation (D578) draws each game DL several times. Everything a fresh 
   where near-miss identifier prefixes (`PROP` / `PROPFLAG` / `PROPDEF_TYPE`) are
   the norm.
 
-- **`docs/dev/findings-index.csv` is generator-derived** (`tools_pc/gen_findings_index.py`): the status cell is normalised from the `## Dxx` entry's §F summary-table row in `findings.md`, so hand-editing the CSV is silently reverted on the next regen (hit live in the D219/D252 M-158 session). Update the table row, then run the generator.
 - **Every game launch rewrites `data/ge007.eep`** (the eeprom shim stores on
   every write; validation resets, cheat patches and normal saves all write).
   When restoring a specific save artifact for a controlled test (e.g. an issue
@@ -1694,11 +1693,10 @@ Frame interpolation (D578) draws each game DL several times. Everything a fresh 
   `male_guard_yelp_counter`, `chraction.c:2454`); check the selector before
   reporting it.
 - **"Regression vs. steady state" is decided by a build-and-compare, not by
-  reading an old handoff line** (D133). Handoff prose like "the entire intro
+  reading an old note** (D133). Prose like "the entire intro
   renders" is often aspirational; the author's intent, not a measured coverage
   number. Before bisecting a suspected render regression: `git worktree add` the
-  commit whose handoff made the claim (COPY `data/`, never junction; see the
-  data-dir-junction-hazard memory), build, capture the *same* `GE_PCDUMP`
+  commit whose note made the claim (COPY `data/`, never junction; a junction shares one data folder), build, capture the *same* `GE_PCDUMP`
   window, `pixcount.py`. A **pixel-identical** non-clear count on a static 2D
   screen (e.g. the legal/disclaimer framebuffer, 6677 px here) across two
   independently-built binaries proves the path is unchanged → not a regression,
@@ -1809,11 +1807,11 @@ Frame interpolation (D578) draws each game DL several times. Everything a fresh 
   one silently drifts from the other; when investigating a decode bug, diff
   the suspect path against its sibling path for the same format before
   re-deriving the bit layout from scratch. §F **D228**.
-- **A Claude Code session's default `Bash` tool is NOT the MSYS2 MINGW64
-  shell the build needs, even when `uname -a`/`$MSYSTEM` claim it is (M-140).**
-  On this box the tool's shell is Git-for-Windows Bash (root mounted from
+- **A Git-for-Windows Bash shell is NOT the MSYS2 MINGW64 shell the build
+  needs, even when `uname -a`/`$MSYSTEM` claim it is (M-140).**
+  Git-for-Windows Bash (root mounted from
   `C:/Program Files/Git`), which sets `MSYSTEM=MINGW64` and reports
-  `MINGW64_NT-...` from `uname` for compatibility — both of AGENTS.md's own
+  `MINGW64_NT-...` from `uname` for compatibility — both of the usual
   “are you in the right shell” checks pass while `cmake`/`ninja`/`gcc` are
   still missing from `PATH` (they resolve at `/c/msys64/mingw64/bin` and
   `/c/msys64/usr/bin`, not `/mingw64/bin` — that path exists but is a
@@ -1825,9 +1823,8 @@ Frame interpolation (D578) draws each game DL several times. Everything a fresh 
   because the child process doesn't actually see a usable `TMP`/`TEMP` the
   way it does when launched from a real MSYS2 shell window. Fix: explicitly
   `export PATH="/c/msys64/mingw64/bin:/c/msys64/usr/bin:$PATH"` (adjust if
-  MSYS2 is installed elsewhere) before `./build-pc.sh`/`ninja`/`cmake` in any
-  Claude Code Bash-tool session; do this once per session, first thing, not
-  reactively after a mystery failure. Also: `cd` with a *backslash* Windows
+  MSYS2 is installed elsewhere) before `./build-pc.sh`/`ninja`/`cmake` in
+  such a shell; do it first thing, not reactively after a mystery failure. Also: `cd` with a *backslash* Windows
   path (`cd C:\Users\...`) is unreliable in this same shell and can silently
   mis-parse to a mangled path on a later command in the same tool call —
   prefer `cd /c/Users/...` (forward slashes) for the build working directory.
@@ -1837,10 +1834,9 @@ Frame interpolation (D578) draws each game DL several times. Everything a fresh 
   non-writable/non-real path like a literal `C:\Windows\Temp` string — the
   response-file `ld` uses for the link command has to land somewhere this
   shell's child process can actually write and re-read. Fix: `export
-  TMP=... TEMP=...` to a real writable per-session directory (the Claude
-  Code scratchpad path works well) before `ninja`/`build-pc.sh`, not just any
+  TMP=... TEMP=...` to a real writable directory before `ninja`/`build-pc.sh`, not just any
   Windows-looking path string.
-- **A backgrounded `ge007.x86_64.exe` launch from this Bash tool does not
+- **A backgrounded `ge007.x86_64.exe` launch from that shell does not
   reliably die to `pkill -f ge007.x86_64.exe`** (M-155, D288 session): the
   process appears in `ps aux` as bare `ge007.x86_64`, no `.exe` suffix, so
   the `-f` pattern match on the full name silently fails and the game

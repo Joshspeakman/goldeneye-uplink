@@ -1632,7 +1632,7 @@ static void skyPortEndFan(void)
 
 /*
  * D176(a) Path B (M-46) -- black-sky fix. Full rationale in
- * docs/dev/findings.md section F, "D176(a)".
+ * the finding log section F, "D176(a)".
  *
  * skyRenderTri / skyRenderFull normally build their geometry as a verbatim
  * N64 RDP triangle command, chopped into 32-bit halves and carried as
@@ -1702,7 +1702,7 @@ static Gfx *skyPortRenderPoly(Gfx *gdl, SkyRelated38 **v, s32 nverts)
      * world-space cloud plane, computed upstream (sub_GAME_7F097388) WITHOUT
      * a perspective divide -- exactly like the RDP's own G_TRI_SHADE_TXTR
      * coefficient block, which carries S*w'/T*w'/w' triples (see
-     * docs/dev/D176a-SKY-NOTES.md) and relies on the RDP's normal
+     * the dev note D176a-SKY-NOTES) and relies on the RDP's normal
      * perspective-correct texture unit to divide back out per pixel. Linear
      * interpolation instead of perspective-correct interpolation is only
      * exact when every vertex shares the same w -- here the near (top of

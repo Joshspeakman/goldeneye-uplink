@@ -7,7 +7,7 @@
  * interpolated camera, so each drawn room's scissor box can be recomputed for
  * the in-between pass instead of using the one the game computed for the
  * current camera. Read-only on game data. See port/src/interpportal.c and
- * docs/dev/findings.md D578.
+ * the finding log D578.
  *
  * Env: GE_INTERPPORTAL_OFF=1    never replace scissors (old matrix correction)
  *      GE_INTERPPORTAL_UNION=1  union the replayed box with the game's box */

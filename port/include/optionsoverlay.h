@@ -2,7 +2,7 @@
 #define PORT_OPTIONSOVERLAY_H
 
 /*
- * F10 in-game options overlay (approach C from docs/dev/OPTIONS-MENU-PLAN.md).
+ * F10 in-game options overlay (approach C from the dev note OPTIONS-MENU-PLAN).
  *
  * A self-contained port-layer immediate-mode overlay: it draws its own 2D
  * display list on top of the game's frame (appended in fast3d's gfx_run,

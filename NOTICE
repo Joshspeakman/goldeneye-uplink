@@ -55,7 +55,7 @@ It does NOT cover:
     (https://github.com/n64decomp/007). The upstream project is published
     without an explicit license; those files are included here on the same
     basis, unmodified except where a PC-port ABI fix is marked `#ifdef PORT`
-    and documented in docs/dev/findings.md. This repository is a downstream
+    and documented in the finding log. This repository is a downstream
     fork of that decompilation with a PC port added on top.
 
     As is standard for console decompilation projects, some game data is

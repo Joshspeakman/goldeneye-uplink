@@ -1,7 +1,7 @@
 # Your own match server
 
-Online rooms live on a match server. The launcher uses `myserver.example.org` unless you name another one, and
-this folder is everything needed to run your own: `ge7server.py` (Python 3, standard library only), and the
+Online rooms live on a match server. None is built into the launcher: you name one under **Match Server** (each
+one typed is saved). This folder is everything needed to run your own: `ge7server.py` (Python 3, standard library only), and the
 `Dockerfile` and `fly.toml` that put it on Fly.io.
 
 Play is never peer to peer: every game in a room talks to this server, so put it near the players.

@@ -6,7 +6,7 @@ verdict (how many state checks disagreed) and a short digest of its own trace ev
 can be compared by pasting a few lines.
 
     python crosstest.py host --game <folder with the game and data/> --exe <game program> --code ABCDEF
-                             [--server myserver.example.org:2360] [--players 2] [--seconds 120] [--stage 1]
+                             [--server <host:port>] [--players 2] [--seconds 120] [--stage 1]
     python crosstest.py join --game <folder> --exe <game program> --code ABCDEF [--server ...] [--seconds 120]
     python crosstest.py digest <trace file>
 
@@ -54,7 +54,8 @@ def main():
     ap.add_argument("trace", nargs="?")
     ap.add_argument("--game", help="the folder the game runs in (its data/ holds the game file)")
     ap.add_argument("--exe", help="the game program")
-    ap.add_argument("--server", default="myserver.example.org:2360")
+    ap.add_argument("--server", default=os.environ.get("GE007_DEFAULT_SERVER", ""),
+                    help="the match server (default: GE007_DEFAULT_SERVER)")
     ap.add_argument("--code", default="")
     ap.add_argument("--players", type=int, default=2, help="host: start when this many are in the room")
     ap.add_argument("--seconds", type=int, default=120)
@@ -77,6 +78,8 @@ def main():
     ap.add_argument("--env", action="append", default=[],
                     help="KEY=VALUE for the game's environment (repeatable), e.g. GE_PACELOG=1; GE_ settings are otherwise not passed on")
     args = ap.parse_args()
+    if args.role in ("host", "join") and not args.server:
+        ap.error("name the match server: --server host:port (or set GE007_DEFAULT_SERVER)")
 
     if args.role == "digest":
         digest(Path(args.trace))

@@ -76,7 +76,7 @@ void romdataFixupCseq(u8 *blob);
 void romdataFixupLangBank(u8 *blob, u32 blobSize);
 
 /*
- * D178 (docs/dev/findings.md): byte-swap a briefing segment (Ubrief*Z) in
+ * D178 (the finding log): byte-swap a briefing segment (Ubrief*Z) in
  * place. `struct BriefStruct` is 24 big-endian u16 (u16 brief[4] +
  * 10 x { u16 textid; u16 enabled_difficulty }) loaded raw from ROM by
  * front.c load_briefing_text_for_stage(); without this every string id and

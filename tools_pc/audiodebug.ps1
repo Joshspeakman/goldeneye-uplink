@@ -31,7 +31,7 @@
                                              (overproduction -> the "eventually
                                              no audio except a stuck loop" state).
 
-  See docs/dev/findings.md D204 and docs/dev/GE-ENV-PROBES.md.
+  See the finding log D204 and the dev note GE-ENV-PROBES.
 #>
 [CmdletBinding()]
 param(

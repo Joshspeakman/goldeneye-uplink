@@ -186,7 +186,7 @@ void portAddrInit(void)
                                        VM_PROT_NONE, VM_PROT_ALL, VM_INHERIT_DEFAULT);
         if (kr != KERN_SUCCESS || addr != (mach_vm_address_t)PORT_ADDR_BASE) {
             sysFatalError("portAddr: cannot reserve the 4 GiB N64 window at "
-                          "0x%llx (%s). See docs/dev/MACOS-ARM64-PLAN.md sec 2.",
+                          "0x%llx (%s). See the dev note MACOS-ARM64-PLAN sec 2.",
                           (unsigned long long)PORT_ADDR_BASE, mach_error_string(kr));
         }
     }

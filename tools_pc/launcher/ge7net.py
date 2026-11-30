@@ -7,6 +7,7 @@ server of the same protocol answers with "no such token" and one of another prot
 from __future__ import annotations
 
 import json
+import os
 import re
 import socket
 import struct
@@ -17,8 +18,10 @@ from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 
 import ge7server
 
-DEFAULT_SERVER = ("myserver.example.org", 2360)
 PORT = 2360
+# No match server is built in: players add their own (or a friend's) in the launcher. A development or test build
+# can name one: GE007_DEFAULT_SERVER, or the launcher's data/default-server.txt (set_default), kept out of the repository.
+DEFAULT_SERVER = None
 CONNECT_TIMEOUT_MS = 8000
 
 _HOST = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
@@ -26,10 +29,12 @@ _HOST = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?
 
 def parse_server(text: str) -> tuple[str, int]:
     """A match server from what a person typed or pasted: ``host``, ``host:port``, ``[v6]:port``, or a URL
-    such as ``https://myserver.fly.dev/``. Port 2360 when none is given. Empty means the default server.
+    such as ``https://myserver.fly.dev/``. Port 2360 when none is given. Empty means this build's test server (only development builds have one).
     Raises ValueError with a sentence for the player."""
     s = (text or "").strip().strip("<>\"' ")
     if not s:
+        if DEFAULT_SERVER is None:
+            raise ValueError("Type a match server's address: your own, or the one your friends use.")
         return DEFAULT_SERVER
     s = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", s)        # https://, tcp://, ...
     s = s.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
@@ -79,11 +84,21 @@ def save_server(addr: tuple[str, int]) -> str:
 
 
 def is_default(addr) -> bool:
-    return tuple(addr) == DEFAULT_SERVER
+    return addr is not None and DEFAULT_SERVER is not None and tuple(addr) == DEFAULT_SERVER
+
+
+def set_default(text: str) -> bool:
+    """A development or test build's own match server (from GE007_DEFAULT_SERVER or data/default-server.txt)."""
+    global DEFAULT_SERVER
+    try:
+        DEFAULT_SERVER = parse_server(text) if (text or "").strip() else None
+    except ValueError:
+        DEFAULT_SERVER = None
+    return DEFAULT_SERVER is not None
 
 
 def invite(code: str, server: tuple[str, int]) -> str:
-    """What a host hands out: the room code, and the server whenever it isn't the default one."""
+    """What a host hands out: the room code, and the server (unless it is this build's test server)."""
     shown = ge7server.show_code(code)
     return shown if is_default(server) else f"{shown} @ {show_server(server)}"
 
@@ -112,6 +127,9 @@ def parse_join(text: str, my_server: tuple[str, int]):
         return "lan", "", parse_server(t)
     code = ge7server.clean_code(t)
     if len(code) == ge7server.CODE_LEN and len(re.sub(r"[\s-]", "", t)) == ge7server.CODE_LEN:
+        if my_server is None:
+            raise ValueError("Which match server is the room on? Pick it under Match Server, or paste the host's "
+                             "whole invite (K7Q-M4X @ their server).")
         return "room", code, my_server
     raise ValueError("A room code has six letters and digits, like K7Q-M4X (never O, 0, I or 1). "
                      "A host on your network has an address such as 192.168.1.20.")
@@ -360,3 +378,6 @@ def lan_addresses() -> list[str]:
     except OSError:
         pass
     return found
+
+
+set_default(os.environ.get("GE007_DEFAULT_SERVER", ""))      # a development or test build's own server

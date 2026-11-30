@@ -75,7 +75,7 @@ Acmd *alAdpcmPull(void *filter, s16 *outp, s32 outCount, s32 sampleOffset, Acmd 
 
     inp = AL_DECODER_IN;
     /* PC port (D198): was K0_TO_PHYS — same corrupted-pointer bug as the
-     * f->state/f->lstate call sites below; see docs/dev/findings.md D198. */
+     * f->state/f->lstate call sites below; see the finding log D198. */
     aLoadADPCM(ptr++, f->bookSize,
                osVirtualToPhysical(f->table->waveInfo.adpcmWave.book->book));
 
@@ -523,7 +523,7 @@ Acmd *_decodeChunk(Acmd *ptr, ALLoadFilter *f, s32 tsam, s32 nbytes, s16 outp, s
          * already resolves state pointers via osVirtualToPhysical, which
          * is bit-identical to K0_TO_PHYS for real N64 kseg0 addresses but
          * PC-shimmed correctly (port/src/libultra.c). No behavior change
-         * on N64; see docs/dev/findings.md D198. */
+         * on N64; see the finding log D198. */
         aSetLoop(ptr++, osVirtualToPhysical(f->lstate));
     }
 

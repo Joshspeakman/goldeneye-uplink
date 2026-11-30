@@ -251,7 +251,7 @@ extern s32 lvlGetCurrentStageToLoad(void);
  * how much real time one "poll" of accumulated px represents). Net effect:
  * the same physical hand motion emits a different turn rate depending on
  * how ragged the poll cadence is, which reads as "sensitivity changes with
- * movement/frame rate" (the user's own words).
+ * movement/frame rate" (as players described it).
  *
  * Fix: measure real elapsed time since the last drain with a monotonic
  * clock and rescale the accumulated px by (dtRef / dtActual) before it
@@ -981,8 +981,8 @@ static int tankAimScale   = 100;
 static int sensLink       = 1;     /* F10 overlay: keep aim/turn sens at the
                                       stock 38:50 ratio (default on) */
 static int mouseTurnSpeed = 50;     /* hipfire yaw sensitivity, percent
-                                        (40 = M-123 match point at GepdSens=30; 50 = the user's
-                                        "~20-35% faster" default request, same +25% as gepdSens) */
+                                        (40 = M-123 match point at GepdSens=30; 50 = the requested
+                                        "~20-35% faster" default, same +25% as gepdSens) */
 static int mouseInvertY   = 0;      /* 1 = mouse-down looks up */
 static int mouseYScale    = 100;    /* extra vertical (pitch) sensitivity, % */
 static int mouseSmoothing = 0;      /* 0 = raw; 1..90 = low-pass strength (%) */
@@ -1149,7 +1149,7 @@ static int aimAbsCompute(double dxPx, double dyPx, int *outSx, int *outSy);  /* 
 static Uint64 s_lastLookPollCounter = 0;  /* D194(b): monotonic clock, gameplay-look drain only */
 
 /* Gamepad tuning -- defaults reproduce the old hardcoded constants exactly.
- * Wave A (v0.5.0 controller/input wave, docs/dev/CONTROLLER-INPUT-PLAN.md):
+ * Wave A (v0.5.0 controller/input wave, the dev note CONTROLLER-INPUT-PLAN):
  * per-stick deadzone splits the single Input.PadDeadzone into a left (movement)
  * and a right (look) value (padDeadzone stays registered so old inis load; the
  * unset L/R values migrate from it once in inputInit). The look knobs
@@ -1181,7 +1181,7 @@ static double mouseSmDX = 0.0, mouseSmDY = 0.0;
 static double mouseDX = 0.0;
 static double mouseDY = 0.0;
 
-/* GE_MOUSETIMING=1 (dev probe, docs/dev/GE-ENV-PROBES.md): when the host thread drains the SDL queue (where the
+/* GE_MOUSETIMING=1 (dev probe, the dev note GE-ENV-PROBES): when the host thread drains the SDL queue (where the
  * window's mouse messages become relative motion) against when the scheduler thread reads the mouse for a game
  * tick. Every 600 reads: how many host drains fell between consecutive reads, and the gaps. */
 static SDL_atomic_t s_mtPumps;

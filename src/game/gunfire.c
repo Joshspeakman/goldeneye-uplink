@@ -636,7 +636,7 @@ void gunUpdateAndFire(GUNHAND handnum)
 
 #ifdef PORT
     /* GE_DVM=1 — triage the missing 1P weapon viewmodel (D115 item #5 /
-     * docs/dev/VIEWMODEL-RESEARCH.md). One BUNKER1 run with a pistol in hand
+     * the dev note VIEWMODEL-RESEARCH). One BUNKER1 run with a pistol in hand
      * dumps the field_87F show/hide gate terms + the model-setup pointers,
      * rate-limited ~1/s per hand. Env-gated, zero behaviour change.
      *   87F==0 with gunHwoi==0        -> suspect #1 (Gun_hand_without_item gate;
@@ -5283,7 +5283,7 @@ CasingRecord* casingCreate(ModelFileHeader* header, Mtxf* mtx)
  * the inline gait Model / bondhead-matrix region and `matrix_4x4_copy(THROWMTX,
  * ..)` scribbles 64 bytes of live state on every shot. The offsets are exactly
  * `hands[handnum].throw_item_pos_related[_prev]` and its translation row, so
- * use the field accessors directly. See docs/dev/AUDIT-M6-player-offsets.md. */
+ * use the field accessors directly. See the dev note AUDIT-M6-player-offsets. */
 #define THROWMTX     (&g_CurrentPlayer->hands[handnum].throw_item_pos_related)
 #define THROWPOS(k)  (g_CurrentPlayer->hands[handnum].throw_item_pos_related.m[3][k])
 #define THROWPREV(k) (g_CurrentPlayer->hands[handnum].throw_item_pos_related_prev.m[3][k])

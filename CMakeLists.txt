@@ -322,7 +322,7 @@ add_compile_options(
 # stage load / first frames. Match the N64 and MinGW builds so the same code
 # runs the same way; the genuinely understood cases are still fixed properly
 # under #ifdef PORT (D189). A hardened Linux build would need the whole class
-# swept first — tracked in docs/dev/findings.md.
+# swept first — tracked in the finding log.
 if(NOT GE_STACK_PROTECTOR_ALL)
   add_compile_options(-fno-stack-protector)
 endif()

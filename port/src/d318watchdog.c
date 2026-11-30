@@ -9,7 +9,7 @@
  * visible in a playtest log instead of being silently papered over. The
  * history below is kept for context.
  *
- * What this is (full writeup: docs/dev/findings.md, D318):
+ * What this is (full writeup: the finding log, D318):
  *
  * As-authored latent race, faithfully reproduced by the port (NOT a port
  * bug -- every link in the chain is byte-matched ROM logic):

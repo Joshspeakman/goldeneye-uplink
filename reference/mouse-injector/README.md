@@ -18,10 +18,10 @@ in this tree — it was consulted by developers only.
 ## What replaced it in this repo
 
 - The ported, calibrated result lives in `port/src/input.c` (the D194
-  lineage; see `docs/dev/GEPD-INPUT-PLAN.md` for the design record, which
+  lineage; see `the dev note GEPD-INPUT-PLAN` for the design record, which
   quotes the model inline).
 - Historical findings that cite `reference/mouse-injector/...` paths
-  (`docs/dev/findings.md`, D194/D214/etc.) remain accurate as written; the
+  (`the finding log`, D194/D214/etc.) remain accurate as written; the
   cited file content is preserved in those write-ups.
 
 If you want the original source again for reference work, clone it locally

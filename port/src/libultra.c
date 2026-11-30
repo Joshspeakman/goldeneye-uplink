@@ -104,7 +104,7 @@ OSTime osGetTime(void)
 }
 
 /* GE_DETERM=1 — fixed-tick deterministic mode (speed-ups plan Step 7 / R1,
- * design in docs/dev/findings.md §D117). Test-only, default OFF: replaces
+ * design in the finding log §D117). Test-only, default OFF: replaces
  * the wall-clock osGetCount() below with a virtual clock advanced exactly
  * once per virtual VI retrace (generated synchronously in osRecvMesg() —
  * see the GE_DETERM block there — when __scMain, the sole consumer of
@@ -133,7 +133,7 @@ static int g_determTaskEverRun = 0;
 static int g_determPreTaskTicksGranted = 0;
 /* GE_DETERM_TRACE=1 (with GE_DETERM=1): log every virtual-clock advance with a
  * monotonic sequence number, for diffing two runs' logs to find the exact
- * first point they diverge -- see docs/dev/findings.md §D117 M-52. Test-only,
+ * first point they diverge -- see the finding log §D117 M-52. Test-only,
  * both env-gated off by default; zero cost when unset. */
 static int g_determTraceEnabled = 0;
 static u32 g_determTraceSeq = 0;
@@ -1708,7 +1708,7 @@ static void portRenderGfxTaskInterp(Gfx *dl, uint64_t viUs, int hz)
     }
     s_qLen += filled;
     {
-        /* GE_PACELOG (dev probe, docs/dev/GE-ENV-PROBES.md): how far each present's picture is from where the game
+        /* GE_PACELOG (dev probe, the dev note GE-ENV-PROBES): how far each present's picture is from where the game
          * was at that present's due time, minus a constant delay. Smooth motion keeps this offset constant from
          * present to present; every change shows as a jerk of that many ms of motion. "intended" uses the
          * scheduler's alphas, "shown" the ones the renderer drew after turn softening. Summary every 600 ticks. */

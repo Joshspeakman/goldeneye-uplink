@@ -13,7 +13,7 @@
 
 #define TEX_ALPHA_WEIGHT 961
 
-/* D219 (M-115, see docs/dev/findings.md): the two fast3d importer families
+/* D219 (M-115, see the finding log): the two fast3d importer families
  * disagree about the byte order of the texpool buffer, and the split is keyed
  * on the GBI texture SIZE -- which corresponds 1:1 to the pixel format
  * decoded at each call site below:
@@ -1016,7 +1016,7 @@ s32 texInflateNonZlib(u8 *src, u8 *dst, s32 arg2, s32 forcenumimages, struct tex
         }
 
 #ifdef PORT
-        /* D219 (docs/dev/findings.md): diagnostic-only, inert unless
+        /* D219 (the finding log): diagnostic-only, inert unless
          * GE_D219RAW is set. Log the bitstream header for every non-zlib
          * wide-pixel image (RGBA32/RGBA16/RGB24/RGB15/IA16) so a session can
          * cross-reference any suspect texture's format/compmethod against the
@@ -1027,7 +1027,7 @@ s32 texInflateNonZlib(u8 *src, u8 *dst, s32 arg2, s32 forcenumimages, struct tex
             osSyncPrintf("D219RAW texnum=%d format=%d width=%d height=%d compmethod=%d i=%d\n",
                          (int)g_TexNumToLoad, (int)format, (int)width, (int)height, (int)compmethod, (int)i);
         }
-        /* D589 next-step (docs/dev/findings.md): diagnostic-only, inert
+        /* D589 next-step (the finding log): diagnostic-only, inert
          * unless GE_TEXSRC is set. Log the first 32 SOURCE bytes (payload
          * start, pre-decode) of the first image of every non-zlib RZ file,
          * so a same-seed A/B can compare the bitstream region on both
@@ -1163,7 +1163,7 @@ s32 texInflateNonZlib(u8 *src, u8 *dst, s32 arg2, s32 forcenumimages, struct tex
                 osSyncPrintf(" %04x", (unsigned)p16[dbgk]);
             osSyncPrintf("\n");
         }
-        /* D589 next-step (docs/dev/findings.md): companion to GE_TEXSRC --
+        /* D589 next-step (the finding log): companion to GE_TEXSRC --
          * dump the first 32 POOL bytes (post-decode, pre-swap/shrink) of the
          * first image of every non-zlib RZ file, so a same-seed A/B tells us
          * which pool writes (if any) diverge between platforms. The source
@@ -2600,7 +2600,7 @@ void texLoadFromDisplayList(Gfx *gdl, struct texpool *arg1)
     {
         // Look for GBI sequence: fd...... abcd....
 #ifdef PORT
-        /* D68 (docs/dev/findings.md): after gimgFixupGlobalimagetable() the
+        /* D68 (the finding log): after gimgFixupGlobalimagetable() the
          * 0xABCDxxxx word is stored host-order, so the marker bytes sit at
          * offsets 6..7 of the Gfx. */
         if (bytes[0] == G_SETTIMG && bytes[6] == 0xcd && bytes[7] == 0xab)

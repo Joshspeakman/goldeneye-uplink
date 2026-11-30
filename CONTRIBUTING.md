@@ -21,8 +21,7 @@ keep the port faithful to the original game.
    are allowed, must be guarded with `#ifdef PORT`, must change no
    behaviour, and must be documented. A genuine behavioral difference from
    real N64 behavior is a separate, much rarer case that needs explicit
-   maintainer sign-off first — see `docs/dev-process.md`'s rule-2 sign-off
-   procedure; it is not something a contributor can self-approve or infer
+   maintainer sign-off first; it is not something a contributor can self-approve or infer
    from this exception.
 
 3. **Region macros mirror the Makefile.** `CMakeLists.txt` `REGION_DEFS` must
@@ -69,9 +68,9 @@ two things:
   project derives from this one — with a link. The engine prints its origin at
   startup and in its `--version` output; keeping that intact is part of the
   ask.
-- **The record.** `docs/dev/` (the finding log, porting notes, per-level
-  status) is the engineering record behind every fix. Derivative projects are
-  asked to preserve or link to it rather than fork-and-forget.
+- **The record.** `docs/porting-notes.md` is the engineering record behind
+  the fixes. Derivative projects are asked to preserve or link to it rather
+  than fork-and-forget.
 
 Stripping the attribution is the one thing that turns a fork into something
 we no longer recognize as a descendant of this project.
@@ -81,4 +80,3 @@ we no longer recognize as a descendant of this project.
 - `docs/internals.md` — how the port is structured.
 - `docs/porting-notes.md` — the recurring bug classes. Check here before
   debugging a crash; you are likely looking at a known pattern.
-- `docs/dev/` — the full finding log and per-level status.

@@ -1,9 +1,8 @@
 #!/bin/bash
 # verify.sh — one command -> one machine-readable verdict (speed-ups plan Step 2).
 #
-# Wraps the manual recipe every session was re-deriving by hand (build,
-# 640x480 ini pin, GE_PCDUMP capture, crash-symbolication, pixcount,
-# framediff): see docs/dev/notes/AGENTIC-SPEEDUPS-PLAN.md Step 2 / N6.
+# Wraps the manual check recipe (build, 640x480 ini pin, GE_PCDUMP capture,
+# crash-symbolication, pixcount, framediff) in one command.
 #
 # Usage:
 #   (no arguments)               prints this usage and EXITS 1 (D529: a no-arg
@@ -33,8 +32,8 @@
 #                          quits via GE_QUITFRAME (never hard-killed). PIXEL
 #                          RESULTS ASSUME EACH INSTANCE HOLDS 60 fps (D117: the
 #                          intro flyby is wall-clock paced): use -j 2-3 on a
-#                          strong GPU with nothing else loading it (no local
-#                          LLM loaded); use -j 1 on weak boxes.
+#                          strong GPU with nothing else loading it (nothing else
+#                          heavy running); use -j 1 on weak boxes.
 #   --dump lo-hi:step      GE_PCDUMP window (default: 900-1500:300, the golden
 #                          capture window for every level and both modes)
 #   --script "..."         GE_INPUTSCRIPT (default "20:START": skip the intro

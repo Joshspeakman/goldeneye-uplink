@@ -1038,7 +1038,7 @@ Gfx *explosionRenderPart(struct ExplosionPart *arg0, Gfx *gdl, struct coord3d *c
      * allocated pool (dyn.c's g_GfxMemPos), corrupting unrelated particle/
      * matrix/light data. Removing it changes zero bytes of what this
      * function itself draws. Prime suspect for D252's rainbow-particle
-     * corruption; see docs/dev/findings.md D252 for the full mechanism and
+     * corruption; see the finding log D252 for the full mechanism and
      * why this required the project owner's explicit go-ahead to touch
      * (decomp-verified original code, not an ABI/pointer-width artifact). */
 

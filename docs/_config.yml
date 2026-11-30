@@ -39,7 +39,6 @@ plugins:
 #   index.md, documentation.md (the documentation hub), building.md, plus
 #   404.html (themed not-found page),
 #   the four docs grouped behind that hub: internals.md, porting-notes.md,
-#   dev-process.md, dev/agentic-development.md, and
 #   security-and-fidelity-status.md (split on review 2026-10-05 into
 #   security.md + fidelity.md, linked from index.md's Download section and
 #   the hub).
@@ -59,7 +58,6 @@ exclude:
   - framerate-and-pacing.md
   - input-and-aim.md
   - saves.md
-  - HANDOFF.md
   - ROADMAP.md
   - SetupGuide.md
   - StyleGuide.md
@@ -73,7 +71,6 @@ exclude:
   - dev/D357-SETTINGS-VALUES-PLAN.md
   - dev/GE-ENV-PROBES.md
   - dev/GEPD-INPUT-PLAN.md
-  - dev/HANDOFF-ARCHIVE.md
   - dev/LEVEL-OBJECTIVES.md
   - dev/LEVEL-PLAYTEST.md
   - dev/LEVEL-STATUS.md

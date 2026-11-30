@@ -197,7 +197,7 @@ static int ip_mtx_in_pool(const void *p, int nmtx)
     return lo != 0 && (a & 7) == 0 && a >= lo && a < hi && (hi - a) >= (uintptr_t) nmtx * 64u;
 }
 
-/* Dev probe GE_D955_BADPTR (docs/dev/GE-ENV-PROBES.md): 1 = from the 300th snapshot on, every frame also offers a
+/* Dev probe GE_D955_BADPTR (the dev note GE-ENV-PROBES): 1 = from the 300th snapshot on, every frame also offers a
  * copy of the first on-screen model with its matrix pointer set to -1 (what a never-drawn model can hold): the
  * check above must leave it out. 2 = the same with the check switched off: reproduces the FORK-N6 crash. */
 static int ip_badptr_probe(void)

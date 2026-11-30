@@ -3210,7 +3210,7 @@ typedef union
          * byte-identical, BUT on N64 this member shadows the inherited one:
          * setupCctv's `arg1->pad` is THIS look-at pad (@0x80), not the mount
          * pad (@0x08). Code that means the look-at pad must read `lookpad` on
-         * PC (D307, M-201: cameras faced backwards). See docs/dev/findings.md. */
+         * PC (D307, M-201: cameras faced backwards). See the finding log. */
         s32      lookpad; // lookpad
 #else
         s32      pad; // lookpad

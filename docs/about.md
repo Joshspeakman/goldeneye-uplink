@@ -123,54 +123,10 @@ carries a GitHub build-provenance attestation you can check with
 
 ## How it was made
 
-The port was built by several coding agents directed by one maintainer, with
-contributions from a handful of people (credited in the release notes).
-A local open-weight model (`unsloth/Qwen3.8-27B-GGUF` on one RTX 5090, via the
-[pi](https://github.com/earendil-works/pi) agent) did the groundwork: build, boot chain,
-software-RSP integration, asset pipeline, first frames. **Claude Code**
-(Sonnet 5 and Opus 5, now 5.5; Opus for the hardest bugs) joined for the collaborative phase:
-the 21-level sweep, the ABI finding catalog, SDL input, front end. The two
-handed work back and forth through shared written notes. Up to v0.5.0: 51
-days (16 Aug – 6 Oct), 1,537 commits (the public history squashes the
-v0.4.1–v0.5.0 work into 17), and 419 findings root-caused and logged
-(`D1`–`D564`). Every change is checked by comparing captured frames from all
-21 solo levels against reference images, crash sweeps on Windows, Linux,
-Steam Deck and macOS, and play-testing; there is no unit-test suite.
-
-The full write-up (timeline, handoff mechanism, effort breakdown, an honest
-"what worked / what didn't"): [`docs/dev/agentic-development.md`](dev/agentic-development.md).
-The workflow itself: [`docs/dev-process.md`](dev-process.md). To cite the
-project or its findings: [`CITATION.cff`](../CITATION.cff) (GitHub's "Cite this
-repository" menu).
-
-### Tools and models used to develop the port
-
-Development ran for most of its life on a single local model — **Unsloth's
-Qwen 3.8 27B** — which did nearly all of the local (groundwork) work on its
-own. In the final week that grew into a small menu, and the **current standard
-is NInfer + Strata**; tools are chosen per task, with local models carrying
-the high-volume work and hosted models the exception. The full record of the
-models used, and the harnesses that drove them:
-
-| Model | Ran as | How it was used |
-|---|---|---|
-| **Qwen 3.8 27B** ([Unsloth](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF)) | `UD-Q4_K_XL`, one RTX 5090 | The primary local workhorse for the bulk of the port's development. |
-| **Qwen 3.8 27B** via [NInfer](https://github.com/natpate/ninfer-windows) (Windows) | base, NVFP4 and NVFP4-full artifacts; MTP (DFlash2) spec-decode; one 5090 | Trialed in the final week, now half of the standard; the fast day-to-day local driver. |
-| **Qwen 3.8 27B** ([ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF)) | `IQ3_S` (GSQ-RCO), larger context | Briefly trialed for larger-context workloads; shelved, little use since v0.2.0. |
-| **Qwen 3.8 Flash-Next** via [Strata](https://github.com/Niko1221/Strata) | 125B MoE, `IQ1_M` (1-bit), one gaming GPU | The big-context local tier: a model that normally needs a server, run locally for the largest-context passes. |
-| **Claude** (Anthropic) | Sonnet 5 / Opus 5, now **Sonnet 5.5 / Opus 5.5** (out in the last few weeks) | The orchestrator in the two-agent phase: held what the 27B couldn't close, took over on limit handoff; the 5.5 tier has driven the most recent work. |
-| **GPT-6 (Sol)** (OpenAI), via [OpenRouter](https://openrouter.ai) | a frontier hosted model | Trialed. |
-
-*Harnesses and tooling:*
-
-- **[pi](https://github.com/earendil-works/pi)** — the local coding-agent
-  harness that drives the local models.
-- **[Claude Code](https://github.com/anthropics/claude-code)** (Anthropic) —
-  the agentic harness that drove the Claude models above; the orchestrator in
-  the two-agent phase.
-- **[claude-code-delegate-local](https://github.com/fegone/claude-code-delegate-local)** —
-  the MCP bridge that let Claude and the local models talk (delegating Claude's
-  subagents to the local engines).
+Contributions came from a handful of people (credited in the release notes). Every change is checked by comparing
+captured frames from all 21 solo levels against reference images, crash sweeps on Windows, Linux, Steam Deck and
+macOS, and play-testing; there is no unit-test suite. To cite the project: [`CITATION.cff`](../CITATION.cff)
+(GitHub's "Cite this repository" menu).
 
 ## How it works
 

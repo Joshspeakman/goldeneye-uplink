@@ -69,7 +69,7 @@ static int  bufferSize = 512;
  * the F5 cushion of AUDIO_TARGET_FRAMES while keeping worst-case latency in a
  * range the regulator can still steer out of.
  * NB: an existing data/ge007.ini pins QueueLimit, so this default only
- * applies to fresh configs -- see docs/dev/findings.md D204. */
+ * applies to fresh configs -- see the finding log D204. */
 static int  queueLimit = 2880;
 
 /* D204/F1: size in bytes of the block most recently handed to the DAC. Used
@@ -217,7 +217,7 @@ s32 audioGetSamplesBuffered(void)
  * Bounding the report to one buffer is still the right thing: it matches the
  * hardware the game was written against, keeps the arithmetic inside its
  * designed range instead of relying on a signed-overflow accident, and costs
- * one compare. AGENTS.md rule #2: it belongs here in port/, not in audi.c.
+ * one compare. CONTRIBUTING rule 2: it belongs here in port/, not in audi.c.
  */
 u32 audioGetAiLengthBytes(void)
 {
@@ -309,7 +309,7 @@ void audioSetNextBuffer(const s16 *buf, u32 len)
      * it can be left on for a full playtest -- unlike GE_MIXERTRACE, whose
      * unbuffered per-opcode log slows the process enough to starve the audio
      * thread on its own (that artifact is what M-63 measured as "13 % of
-     * real time"; see docs/dev/findings.md D204). Remove once D204 closes. */
+     * real time"; see the finding log D204). Remove once D204 closes. */
     if (GE_ENVFLAG("GE_D204")) {
         static u64 startUs = 0, nextReportUs = 0, produced = 0;
         static u32 maxLen = 0;

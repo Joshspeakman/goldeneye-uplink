@@ -701,7 +701,7 @@ void romdataFixupLangBank(u8 *blob, u32 blobSize)
 }
 
 /*
- * D178 (docs/dev/findings.md): a briefing segment (Ubrief*Z, assets/obseg/
+ * D178 (the finding log): a briefing segment (Ubrief*Z, assets/obseg/
  * brief/) serializes `struct BriefStruct` = { u16 brief[4];
  * { u16 textid; u16 enabled_difficulty; } objective[10] } — 24 big-endian
  * u16 in ROM, loaded raw by load_briefing_text_for_stage() with no

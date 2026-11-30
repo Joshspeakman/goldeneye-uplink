@@ -69,8 +69,7 @@ build-*/*
 notes/*
 
 # Local working / planning notes — rolling drafts, not published, not tracked.
-# docs/HANDOFF.md and docs/BACKLOG.md are the long-standing pair (also in
-# .git/info/exclude); docs/dev/notes/ is the drop for everything else
+# local working notes (never committed)
 # (roadmaps, session plans, scratch triage).
 docs/HANDOFF.md
 docs/BACKLOG.md
@@ -174,7 +173,7 @@ docs/img/shots/CONTACT-SHEET.jpg
 /texdump/
 /texdump_p23_old/
 
-# Claude Code local state / agent worktrees
+# local tool state
 .claude/
 
 # saved reference webpage assets (keep the .htm, not the sidecar cruft)

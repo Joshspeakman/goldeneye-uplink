@@ -272,7 +272,7 @@ typedef short ENVMIX_STATE[40];
 #ifdef PORT
 /* PC port (D199): the N64 RSP audio ucode that would execute this acmd list
  * never runs on PC (port/src/ucode.c). Following the Perfect Dark PC port's
- * macro-swap pattern (docs/dev/AUDIO-PLAN.md), each aXxx macro below is
+ * macro-swap pattern (the dev note AUDIO-PLAN), each aXxx macro below is
  * replaced with an immediate call into port/src/mixer.c's software
  * implementation instead of packing RSP command words. The N64 branch below
  * is untouched. */

@@ -5,8 +5,8 @@ Game; the MI6 file on the right holds that card's choices (and, for network play
 tiles below open the game's own settings (written into data/ge007.ini, the file the game reads and its F10
 menu writes). Network play, each player on their own machine with the whole screen:
 
-* Host a Game, Online: a room on the match server (by default myserver.example.org, or a server of your own);
-  its room code is the invite, with the server's name after an @ when it isn't the default one.
+* Host a Game, Online: a room on a match server the player names (their own, or a friend's; each one typed is
+  saved); its room code is the invite, with the server's name after an @.
 * Host a Game, Local Network: this launcher runs the match server itself; friends join by this machine's address.
 * Join a Game: a room code (``K7Q-M4X``, or ``K7Q-M4X @ myserver.fly.dev``), or a host's address.
 
@@ -74,7 +74,7 @@ ART_FILES = {"hero.jpg": "7014bc12-d7bb-4d65-827f-df4dd0de5618.jpg",
 ART_FACE = (0.365, 0.083, 0.656, 0.602)       # the square of the hero image used for the window icon (build_launcher.py too)
 LAN_PORT = 2360
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
-DEFAULT_RELAY = net.save_server(net.DEFAULT_SERVER)
+MAX_SAVED_SERVERS = 8
 
 # the key art's parts each card and photo shows: centre (fractions), width (fraction of the art)
 CARD_ART = {"solo": ((0.505, 0.30), 0.30), "host": ((0.13, 0.58), 0.27), "join": ((0.76, 0.56), 0.24)}
@@ -149,13 +149,21 @@ class LaunchView(QWidget):
         self.join_row = TextRow("join", "Room Code or Address", p.get("join", ""), "", 64, "K7Q-M4X")
         default_name = os.environ.get("USERNAME") or "Player"
         self.name_row = TextRow("name", "Your Name", (p.get("name") or default_name)[:16], "Shown to the other players", 16, "Player")
-        relay = os.environ.get("GE007_LAUNCHER_SERVER", p.get("relay", DEFAULT_RELAY))
+        try:      # a development or test build's own server (never in the repository or a public download)
+            net.set_default(os.environ.get("GE007_DEFAULT_SERVER") or (self.data / "default-server.txt").read_text(encoding="utf-8"))
+        except OSError:
+            pass
+        self.server_addr = net.DEFAULT_SERVER
+        self.servers = [s for s in p.get("servers", []) if isinstance(s, str)][:MAX_SAVED_SERVERS]   # the player's saved servers
+        relay = os.environ.get("GE007_LAUNCHER_SERVER", p.get("relay", ""))
         try:
-            addr = net.parse_server(relay)
+            addr = net.parse_server(relay) if relay else None
         except ValueError:
-            addr = net.DEFAULT_SERVER
-        self.server_row = TextRow("server", "Match Server", "" if net.is_default(addr) else net.show_server(addr), "",
-                                  120, net.show_server(net.DEFAULT_SERVER))
+            addr = None
+        if addr is not None and not net.is_default(addr):
+            self.remember_server(addr, save=False)
+        self.server_row = TextRow("server", "Match Server", "" if addr is None or net.is_default(addr) else net.show_server(addr), "",
+                                  120, net.show_server(net.DEFAULT_SERVER) if net.DEFAULT_SERVER else "myserver.example.org")
         self._build_settings()
 
         self.dpr = 2.0
@@ -369,14 +377,38 @@ class LaunchView(QWidget):
         except ValueError:
             return None
 
+    # the player's saved match servers: each one typed is added; Left/Right or the arrows pick among them
+    def server_choices(self):
+        return ([""] if net.DEFAULT_SERVER else []) + self.servers
+
+    def remember_server(self, addr, save=True):
+        if addr is None or net.is_default(addr):
+            return
+        shown = net.show_server(addr)
+        self.servers = [shown] + [s for s in self.servers if s.lower() != shown.lower()]
+        del self.servers[MAX_SAVED_SERVERS:]
+        if save:
+            self._save_prefs()
+
+    def step_server(self, d):
+        choices = self.server_choices()
+        if len(choices) < 2:
+            return
+        cur = self.server_row.text.strip().lower()
+        k = next((i for i, c in enumerate(choices) if c.lower() == cur), -1)
+        self.server_row.text = choices[(k + d) % len(choices)]
+        self.notes.pop("server", None)
+        self._save_prefs()
+
     def _save_prefs(self):
         if self.fixed_time is not None or not self.exe.exists():   # a render, or no game folder: write nothing
             return
         server = self.my_server()
         self.prefs.update(mode=self.mode, where=self.where_row.value, join=self.join_row.text.strip(),
                           name=self.name_row.text.strip())
-        if server is not None and not os.environ.get("GE007_LAUNCHER_SERVER"):
-            self.prefs["relay"] = net.save_server(server)
+        if not os.environ.get("GE007_LAUNCHER_SERVER"):
+            self.prefs["relay"] = net.save_server(server) if server is not None and not net.is_default(server) else ""
+            self.prefs["servers"] = list(self.servers)
         try:
             self.data.mkdir(parents=True, exist_ok=True)
             tmp = self.prefs_path.with_suffix(".tmp")
@@ -618,6 +650,9 @@ class LaunchView(QWidget):
                     elif self.view == "lobby" or self.sheet >= 0:
                         side = -1 if it.rect.right() - 66 < pos.x() < it.rect.right() - 34 else 1
                     return it.id + (side,)
+                if it.row is self.server_row and self.sheet < 0 and len(self.server_choices()) > 1 \
+                        and pos.x() > it.rect.right() - 58:          # the saved servers' arrows
+                    return it.id + (-1 if pos.x() < it.rect.right() - 30 else 1,)
                 return it.id
         if self.guide and not self.GUIDE.contains(pos):
             return ("btn", "done")
@@ -646,6 +681,11 @@ class LaunchView(QWidget):
             self.stop_editing()
             return
         target = h[:2]
+        if target == ("row", "server") and len(h) > 2:            # the saved servers' arrows
+            self.stop_editing()
+            self.focus = target
+            self.step_server(h[2])
+            return
         if self.editing is not None and target != ("row", self.editing.key):
             self.stop_editing()
         self.focus = target
@@ -769,6 +809,8 @@ class LaunchView(QWidget):
             d = -1 if key == K.Key_Left else 1
             if it is not None and it.kind == "value" and not it.row.locked:
                 self.step_row(it.row, d)
+            elif it is not None and it.row is self.server_row and self.editing is None and len(self.server_choices()) > 1:
+                self.step_server(d)
             else:
                 self.move("left" if d < 0 else "right")
         elif key in (K.Key_Tab, K.Key_Backtab):
@@ -819,8 +861,10 @@ class LaunchView(QWidget):
         row.text = row.text.strip()
         if row is self.server_row:
             try:
-                addr = net.parse_server(row.text)
-                row.text = "" if net.is_default(addr) else net.show_server(addr)
+                if row.text:
+                    addr = net.parse_server(row.text)
+                    row.text = "" if net.is_default(addr) else net.show_server(addr)
+                    self.remember_server(addr, save=False)
                 self.notes.pop("server", None)
             except ValueError as err:
                 self.notes["server"] = (str(err), look.RED)
@@ -882,6 +926,8 @@ class LaunchView(QWidget):
         def done(ok, text, _ms):
             self.probe = None
             self.notes["server"] = (text, look.QColor(30, 110, 40) if ok else look.STAMP)
+            if ok:
+                self.remember_server(addr)
 
         self.probe.finished.connect(done)
         self.probe.start()
@@ -1075,10 +1121,13 @@ class LaunchView(QWidget):
             self.server_addr = ("127.0.0.1", port)
             self.connect_lobby(first, probe=False, field="where")
             return
-        addr = self.my_server()
-        if addr is None:
+        try:
+            addr = net.parse_server(self.server_row.text)
+        except ValueError as err:
+            self.notes["server"] = (str(err), look.STAMP)
             self.focus = ("row", "server")
             return
+        self.remember_server(addr)
         self.lan_text, self.lan_room = "", False
         self.server_addr = addr
         first["code"] = self.prefs.get("room", "")
@@ -1553,7 +1602,8 @@ class LaunchView(QWidget):
             p.fillRect(r.adjusted(-10, -2, 4, 2), QColor(255, 250, 220, 90 if focus or editing else 50))
             p.fillRect(QRectF(r.left() - 10, r.top() - 2, 3, r.height() + 4), look.RED)
         look.draw_text(p, row.title.upper(), look.typed(11, True, kern=2.2), dim, QRectF(r.left(), r.top() + 2, r.width(), 16))
-        value_r = QRectF(r.left(), r.top() + 18, r.width() - (74 if row is self.server_row else 4 if isinstance(row, TextRow) else 64), 26)
+        cycling = row is self.server_row and len(self.server_choices()) > 1
+        value_r = QRectF(r.left(), r.top() + 18, r.width() - ((74 + 62 if cycling else 74) if row is self.server_row else 4 if isinstance(row, TextRow) else 64), 26)
         if isinstance(row, TextRow):
             line_y = value_r.bottom() + 1
             p.setPen(QPen(look.alpha(ink, 0.55 if not editing else 0.9), 1, Qt.PenStyle.DotLine if not editing else Qt.PenStyle.SolidLine))
@@ -1567,6 +1617,12 @@ class LaunchView(QWidget):
                                look.alpha(dim, 0.75), value_r)
             if row is self.server_row:
                 self.paint_check_button(p)
+                if cycling:
+                    c = r.right() - 74 - 44
+                    look.arrow(p, QPointF(c, value_r.center().y()), False,
+                               look.RED if self.hover == ("row", row.key, -1) else look.alpha(ink, 0.7), 6)
+                    look.arrow(p, QPointF(c + 30, value_r.center().y()), True,
+                               look.RED if self.hover == ("row", row.key, 1) else look.alpha(ink, 0.7), 6)
         else:
             look.draw_text(p, row.label, look.typed(19, True), ink, value_r)
             if not row.locked:
@@ -1587,9 +1643,12 @@ class LaunchView(QWidget):
         if row is self.server_row:
             if "server" in self.notes:
                 return self.notes["server"]
+            saved = len(self.server_choices()) > 1
             if not row.text:
-                return "The default server, on Fly.io. Or type your own.", dim
-            return "Your own match server. Every player has to name the same one.", dim
+                if net.DEFAULT_SERVER:
+                    return "This build's test server. Or type another." + (" ◀ ▶ your saved ones." if saved else ""), dim
+                return "Type a match server: your own, or your friends'.", dim
+            return "Every player names the same server." + (" ◀ ▶ your saved ones." if saved else " Each one you type is saved."), dim
         if row is self.join_row:
             if "join" in self.notes:
                 return self.notes["join"]
@@ -1797,7 +1856,7 @@ class LaunchView(QWidget):
         else:
             head = "YOUR ROOM CODE" if host else "ROOM CODE"
             big = ge7server.show_code(lob["code"])
-            sub = ("on the default server" if net.is_default(self.server_addr)
+            sub = ("on this build's test server" if net.is_default(self.server_addr)
                    else f"@ {net.show_server(self.server_addr)}")
         look.draw_text(p, head, look.typed(11.5, True, kern=2.2), look.PAPER_DIM, QRectF(x, r.top() + 12, r.width() - 160, 16))
         size, kern = 46, 7.0
@@ -1976,14 +2035,14 @@ def game_root() -> Path:
 
 def fake_lobby(view: LaunchView, want: str):
     """A room as the server would describe it, for rendering the lobby screens."""
-    view.server_addr = ("myserver.fly.dev", 2360) if want == "lobby-server" else net.DEFAULT_SERVER
+    view.server_addr = ("myserver.example.org", 2360)
     view.lan_text = "192.168.1.20 or 10.0.0.5" if want == "lobby-lan" else ""
     view.lan_room = want in ("lobby-lan", "lobby-lan-guest")
     if want == "lobby-lan-guest":
         view.server_addr = ("192.168.1.20", 2360)
     coop = want == "lobby-coop"
     view.mode = "join" if want in ("lobby-guest", "lobby-lan-guest") else "host"
-    players = [{"name": "the maintainer", "char": 0, "handicap": 5, "ping": 12},
+    players = [{"name": "Jamie", "char": 0, "handicap": 5, "ping": 12},
                {"name": "Sam", "char": 10, "handicap": 7, "ping": 48},
                {"name": "Alex", "char": -1, "handicap": 5, "ping": 141}]
     cfg = dict(ge7server.DEFAULT_CONFIG, coop=1 if coop else 0, mission=36 if coop else 33)

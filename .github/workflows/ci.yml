@@ -67,7 +67,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       # Windows builds default to the self-hosted box (fast, local ccache;
-      # docs/dev/notes/SELFHOSTED-RUNNER-PLAN.md §G2) for everything EXCEPT:
+      # the dev note SELFHOSTED-RUNNER-PLAN.md §G2) for everything EXCEPT:
       # (a) a release build (tag push) -- keep that on a clean, reproducible
       #     GitHub-hosted runner for the artifact that actually ships, and
       # (b) a fork PR -- untrusted PR code must never reach a box that will
@@ -132,23 +132,8 @@ jobs:
       - name: Byte-compile Python tooling
         run: python3 -m compileall -q scripts tools_pc
 
-      # Generated dev-docs stay in sync with the tree (speed-ups plan Step 4).
-      - name: Check generated dev indexes are current
+      - name: Check the porting notes' size (warn only)
         run: |
-          python3 tools_pc/gen_findings_index.py --check
-          python3 tools_pc/gen_env_probes.py --check
-
-      # Docs budget guardrail (ctx-opt P2): warn, don't fail. The §F index
-      # table should stay one-liners; fat cell content belongs in `## Dxx`
-      # sections at the file tail (lookup path: docs/dev/findings-index.csv).
-      - name: Check dev-docs size budgets (warn only)
-        run: |
-          # Budget = ~55 KB of table rows + ~110 KB of legacy D24–D33 / M-xxx
-          # narrative that predates the ctx-opt migration. The signal is fat
-          # ROWS re-accumulating, so the threshold sits ~15 KB above today's
-          # 166 KB total.
-          f=$(awk '/^### F\./{f=1;next} /^### G\./{f=0} f' docs/dev/findings.md | wc -c)
-          [ "$f" -le 184320 ] || echo "WARNING: findings.md §F region is $f bytes (> 180 KB) — fat rows accumulating; migrate cell content to ## Dxx sections at the file tail"
           p=$(wc -c < docs/porting-notes.md)
           [ "$p" -le 122880 ] || echo "WARNING: porting-notes.md is $p bytes (> 120 KB) — consider splitting or adding a TOC block"
 
@@ -393,7 +378,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # Self-hosted by default (fast, local ccache); windows-latest only for a
     # release (tag) build or a fork PR — see the `changes` job's `runner`
-    # step for the exact rule (docs/dev/notes/SELFHOSTED-RUNNER-PLAN.md §G2).
+    # step for the exact rule.
     runs-on: ${{ needs.changes.outputs.windows_selfhosted == 'true' && fromJSON('["self-hosted", "windows"]') || 'windows-latest' }}
     defaults:
       run:

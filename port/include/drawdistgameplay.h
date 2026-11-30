@@ -5,7 +5,7 @@
  * Rendering keeps the extended range; gameplay readers (AI "on screen",
  * "has been seen", out-of-view spawn checks, shot tests, ...) see exactly
  * what the N64 would at the level's authored FarFog. Design + reader triage:
- * docs/dev/findings.md D466. Every hook is a no-op when the draw-distance
+ * the finding log D466. Every hook is a no-op when the draw-distance
  * multiplier is 1, unless GE_D466_FORCE=1; GE_D466_OFF=1 disables the split
  * (reproduces the leak, for A/B). */
 

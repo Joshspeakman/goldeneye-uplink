@@ -1,11 +1,11 @@
 /* drawdistgameplay.c -- D466 (#125): keep Video.DrawDistance out of gameplay.
  *
- * See port/include/drawdistgameplay.h and docs/dev/findings.md D466. This file
+ * See port/include/drawdistgameplay.h and the finding log D466. This file
  * only holds port state + helpers; the game-file hooks (all #ifdef PORT) are
  * in bg.c (two room sets), bgfog.c (authored fog), chr.c/propobj.c (verdict
  * recording) and the gameplay readers.
  *
- * Env (dev probes, see docs/dev/GE-ENV-PROBES.md):
+ * Env (dev probes, see the dev note GE-ENV-PROBES):
  *   GE_D466_FORCE=1  run the split even at multiplier 1 (identity test)
  *   GE_D466_OFF=1    disable the split entirely (reproduces the #125 leak)
  *   GE_D466LOG=<n>   log a line every n rendered frames (room-set + chr counts)

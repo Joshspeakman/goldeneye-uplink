@@ -3,7 +3,7 @@
 # Verify the self-hosted runner's MSYS2 MINGW64 toolchain is present. Does
 # NOT install anything — the self-hosted workflows (ci.yml windows-build's
 # push/dispatch path, selfhosted.yml) assume MSYS2 + these packages are
-# maintained by hand on the box (docs/dev/notes/SELFHOSTED-RUNNER-PLAN.md),
+# maintained by hand on the box (the dev note SELFHOSTED-RUNNER-PLAN.md),
 # not installed per run. Exits fast (0) when everything's already there;
 # fails loudly with exactly what to install otherwise, instead of letting a
 # missing package surface later as a confusing build/link error.
@@ -50,7 +50,7 @@ fi
   for p in "${missing[@]}"; do echo "  - $p"; done
   echo
   echo "This box is expected to have these installed by hand — self-hosted"
-  echo "workflows do not auto-install (docs/dev/notes/SELFHOSTED-RUNNER-PLAN.md)."
+  echo "workflows do not auto-install (the dev note SELFHOSTED-RUNNER-PLAN.md)."
   echo "From an MSYS2 MINGW64 shell:"
   echo "  pacman -S --needed ${missing[*]}"
 } >&2

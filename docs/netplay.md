@@ -24,14 +24,15 @@ launcher.
 
 ### The match server
 
-Online rooms live on a match server: by default `myserver.example.org`, run for this project on Fly.io. Host a
-Game and Join a Game both have a **Match Server** field; leave it empty for the default, or type your own server:
-a name (`myserver.fly.dev`), a name and port (`myserver.fly.dev:2400`), or a URL pasted from a browser
-(`https://myserver.fly.dev/`). Port 2360 is used when none is given. **Check** asks the server whether it is up
+Online rooms live on a match server: one you run yourself, or one a friend runs (no server is built in; running
+one takes a few minutes, see [`tools_pc/netplay/SERVER.md`](../tools_pc/netplay/SERVER.md)). Host a Game and Join a
+Game both have a **Match Server** field. Type the server there: a name (`myserver.fly.dev`), a name and port
+(`myserver.fly.dev:2400`), or a URL pasted from a browser (`https://myserver.fly.dev/`). Port 2360 is used when none
+is given. Every server you type is saved, and the arrows beside the field (or Left and Right) pick among the saved
+ones. **Check** asks the server whether it is up
 and runs the same version of network play, and shows the round trip.
 
-A room code belongs to one server. When the host's server is not the default, the invite Copy gives names it,
-`K7Q-M4X @ myserver.fly.dev`, and the Join field takes it whole, whatever the joiner's own Match Server says.
+A room code belongs to one server, so the invite Copy gives names it, `K7Q-M4X @ myserver.fly.dev`, and the Join field takes it whole, whatever the joiner's own Match Server says.
 If a server cannot be reached, runs another version, is full or has no such room, the launcher says so under
 the field the address came from, naming the server it asked.
 

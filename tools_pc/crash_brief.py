@@ -3,13 +3,11 @@
 plan Step 9 / R5).
 
 Symbolicates every faulting PC in a ge007.crash.log with addr2line, then
-greps docs/porting-notes.md and docs/dev/findings-index.csv (Step 4/R8) for
-sections that already cover that function/file, and checks a small known
-parked-crash signature list (Cuba credits, D188 SysV va_list, D189
-stack-protector) so agents stop re-investigating crashes that are already
-understood-but-not-worth-fixing. Prints a dev-process.md-shaped brief ready
-to hand to a subagent, filling in what's derivable and leaving the rest as
-placeholders.
+greps docs/porting-notes.md for sections that already cover that
+function/file, and checks a small known parked-crash signature list (Cuba
+credits, D188 SysV va_list, D189 stack-protector), so crashes that are already
+understood-but-not-worth-fixing are recognised. Prints a crash report with
+what's derivable filled in and the rest left as placeholders.
 
 Usage:
   crash_brief.py [--crash-log PATH] [--exe PATH] [--platform win|linux]
@@ -214,7 +212,7 @@ def render_brief(args, frames, known_hits, porting_hits, finding_hits):
     if porting_hits:
         read_first.append("§" + ", §".join(dict.fromkeys(porting_hits)))
     if finding_hits:
-        read_first.append("docs/dev/findings.md: " +
+        read_first.append("the finding log: " +
                            "; ".join(dict.fromkeys(finding_hits)))
     lines.append("READ FIRST: " + "; ".join(read_first) + ".")
     lines.append("FILES YOU MAY TOUCH: <fill in -- likely %s; disjoint from "

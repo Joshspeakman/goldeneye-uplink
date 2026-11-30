@@ -3146,7 +3146,7 @@ u32 monAnim35Taser[] = {
 };
 
 #if defined(PORT)
-/* PC port (docs/dev/findings.md §11): monitor-animation jump targets.
+/* PC port (the finding log §11): monitor-animation jump targets.
  * MONJUMPTO/MONJUMPCHANCE store an index into this table instead of a raw
  * address (see chrai.h); the interpreter below resolves it. Must stay after
  * every monAnim* array definition above. */

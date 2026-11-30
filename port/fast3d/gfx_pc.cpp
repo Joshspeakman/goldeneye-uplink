@@ -863,7 +863,7 @@ void gfx_texture_cache_delete_range(const uint8_t* start, const uint8_t* end) {
 static bool gfx_tex_source_is_c_array(const uint8_t* addr) {
     // All boundaries are HOST-space (PORT_DRAM_V1_BASE / PORT_DRAM_K0_BASE
     // already include PORT_ADDR_BASE, see port/include/portaddr.h), so
-    // compare the host pointer directly. D591 (docs/dev/findings.md):
+    // compare the host pointer directly. D591 (the finding log):
     // this used to strip PORT_ADDR_BASE first, putting `a` in N64 raw
     // space (0x70xxxxxx) and comparing it against host-space bounds
     // (0x100070000000 on arm64 macOS). Invisible at PORT_ADDR_BASE==0
@@ -1248,7 +1248,7 @@ static void import_texture(int i, int tile, bool importReplacement) {
         loaded_texture.orig_size_bytes = loaded_texture.size_bytes;
     }
 
-    /* RC2 (docs/dev/TEXTURE-GLITCH-ANALYSIS.md): GE's texGetDepthAndSize() sums the
+    /* RC2 (the dev note TEXTURE-GLITCH-ANALYSIS): GE's texGetDepthAndSize() sums the
      * base level + every LOD mip into one gDPLoadBlock, so the block byte count
      * (-> upload height = size_bytes / row) runs ~1.3x taller than the base
      * image and the mip bytes render as garbage rows below it ("interlaced"
@@ -1405,7 +1405,7 @@ static void import_texture(int i, int tile, bool importReplacement) {
      * RC2 (mip-chain contamination -> over-tall upload) can be told apart from a
      * decode/row-swap bug. tile_h = base-tile height from SETTILESIZE; if the
      * computed upload height is much larger, the excess rows are LOD mip data.
-     * docs/dev/TEXTURE-GLITCH-ANALYSIS.md sec 6b.
+     * the dev note TEXTURE-GLITCH-ANALYSIS sec 6b.
      * D250: import_texture() runs on every texture bind -- an uncached
      * getenv() here measured at ~50% of the hot render thread's total CPU
      * time on a texture-heavy level (Dam), via a live WPR/xperf profile.
@@ -1555,7 +1555,7 @@ static void import_texture(int i, int tile, bool importReplacement) {
      * the colour pipe, i.e. it behaves as a plain intensity (I) texture. GE's
      * Depot ceiling emits exactly this (CI8 + gsDPSetTextureLUT(G_TT_NONE));
      * decoding it against the stale rdp.palette produced the blue-speckle roof
-     * (docs/dev/TEXTURE-GLITCH-ANALYSIS.md, B2). Route CI4/CI8 -> I4/I8 here. */
+     * (the dev note TEXTURE-GLITCH-ANALYSIS, B2). Route CI4/CI8 -> I4/I8 here. */
     uint8_t fmt_eff = fmt;
     uint8_t siz_eff = siz;
     if (fmt == G_IM_FMT_CI && rdp.palette_fmt == G_TT_NONE) {
@@ -3206,7 +3206,7 @@ static void d75d_note_vtx(uint32_t f, uint32_t count, uint32_t dest) {
     if (dest + count > d75d_batchhi) d75d_batchhi = dest + count;
     if (d75d_seqlen < 4096) d75d_seq[d75d_seqlen++] = 'V';
 }
-/* TEMP D306/D308: env-gated z-fighting FLICKER detector (docs/dev/findings.md
+/* TEMP D306/D308: env-gated z-fighting FLICKER detector (the finding log
  * §D306/§D308). A coarse grid of screen cells remembers the depth values seen
  * recently at each cell; when a new value arrives that is close to a
  * recently-seen-but-different one (within GE_ZFTOL, default 2 units of 24-bit
@@ -3285,7 +3285,7 @@ zf_push:
 }
 
 /* TEMP D303: env-gated detector for the "extra long flash straight up" quad
- * (M-?? / docs/dev/findings.md §D303). Logs any emitted triangle whose NDC bbox
+ * (M-?? / the finding log §D303). Logs any emitted triangle whose NDC bbox
  * is tall + thin (aspect > 3, height > 25% of frame) and mostly on-screen — the
  * screen-space signature of the reported artifact, whatever its source. Gated
  * on GE_D303; caps output. Remove once D303 is resolved. */
@@ -3416,7 +3416,7 @@ static void d75d_note_emit_z(uint32_t f, struct LoadedVertex* const* v_arr, int 
     d75d_env[0]=rdp.env_color.r; d75d_env[1]=rdp.env_color.g; d75d_env[2]=rdp.env_color.b; d75d_env[3]=rdp.env_color.a;
 }
 
-/* D526 (docs/dev/findings.md §D526): per-triangle draw-state census
+/* D526 (the finding log §D526): per-triangle draw-state census
  * probe, text-only. Retained as a generic transparency/texture triage
  * tool (the D195/D266/D268/D273 bug class; the P13 Dam-ending grate it
  * targeted, D526, was confirmed faithful N64 behaviour on 1964/GEPD,
@@ -4297,7 +4297,7 @@ static void gfx_sp_tri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bo
                     "D172: multitex tri combine=%llx tex_lod=%d first=%u | "
                     "cfg1[tile=%u tmem=%u fmt=%u siz=%u] | "
                     "SAMPLED0=tile%u(tmem=%u) SAMPLED1=tile%u(tmem=%u fmt=%u)%s | "
-                    /* D219 (docs/dev/findings.md): explosion.c never clears
+                    /* D219 (the finding log): explosion.c never clears
                      * G_LIGHTING before drawing these particle billboards -
                      * it relies on whatever last set it. If lighting is ON
                      * here, cn[]'s authored RGBA tint is misread as a normal

@@ -182,13 +182,6 @@ how faithfully it tracks the N64 game, on [Fidelity status](fidelity.md).
   licensed and yours to extend: new video options, input tweaks, your own
   asset sidecar. [CONTRIBUTING](https://github.com/jkdansereau/goldeneye-pc-port/blob/main/CONTRIBUTING.md)
   has the ground rules that keep it faithful to the original game.
-- **AI disclosure**: development here used AI coding agents — Claude Code
-  plus a local open-weight model on a single RTX 5090, directed by one person
-  in their spare time. The project is as much a study of that process as it
-  is a port; the write-up records what happened and takes no position for or
-  against using LLMs on a project like this. See [the full
-  write-up](dev/agentic-development.md) — the setup, timeline, handoff
-  workflow, and an honest account of what did and didn't work.
 
 ## How it works
 

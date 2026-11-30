@@ -8,7 +8,7 @@
  * Acmd list for the audio ucode (aspMain, never run on PC — port/src/ucode.c)
  * to execute later. Under #ifdef PORT, abi.h includes this header instead,
  * which redefines every aXxx macro to call an Impl function here immediately
- * — same macro-swap trick as the Perfect Dark PC port (docs/dev/AUDIO-PLAN.md).
+ * — same macro-swap trick as the Perfect Dark PC port (the dev note AUDIO-PLAN).
  *
  * GE uses the classic IDO libaudio ABI (verified against every call site in
  * src/libultra/audio and src/libultrare/audio/{env,reverb}.c — NOT PD's

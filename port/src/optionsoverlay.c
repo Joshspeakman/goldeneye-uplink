@@ -1,5 +1,5 @@
 /*
- * F10 in-game options overlay -- approach (C) from docs/dev/OPTIONS-MENU-PLAN.md.
+ * F10 in-game options overlay -- approach (C) from the dev note OPTIONS-MENU-PLAN.
  *
  * Port-layer only. No src/ menu code is touched: the overlay draws its own
  * fast3d 2D display list (appended after the game DL in gfx_run) and edits the

@@ -35,7 +35,7 @@
  * the truncated s32 during pointer arithmetic reconstructs the wrong 64-bit
  * address. `uintptr_t` is already this codebase's idiom for pointer-safe
  * integers (src/game/*.c); widening these to it changes nothing on the
- * 32-bit N64 build and fixes PC. See docs/dev/findings.md D201.
+ * 32-bit N64 build and fixes PC. See the finding log D201.
  */
 static  void _bnkfPatchBank(ALBank *bank, uintptr_t offset, uintptr_t table);
 static  void _bnkfPatchInst(ALInstrument *i, uintptr_t offset, uintptr_t table);

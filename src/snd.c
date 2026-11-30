@@ -35,7 +35,7 @@
  * until level exit. On PC we let them play for D202_EXPIRE_DELAY_US, then fade
  * over D202_EXPIRE_FADE_US (the stock STOP ramp uses the envelope releaseTime,
  * a few ms here, which would hard-cut the loop). ALMicroTime = microseconds.
- * See docs/dev/findings.md D202, M-66. */
+ * See the finding log D202, M-66. */
 #define D202_EXPIRE_DELAY_US 2000000
 #define D202_EXPIRE_FADE_US  500000
 #endif
@@ -408,8 +408,8 @@ void sndHandleEvent(ALSndPlayer *sndp, ALSndpEvent *event) {
                              * which should imply at least one live tracked node -- a NULL
                              * here means the pool-exhaustion accounting and this list have
                              * desynced by some still-unidentified mechanism (not proven to be
-                             * the user's "Game.AllUnlocked" report specifically; logged as a
-                             * correlation, not a confirmed cause -- see docs/dev/findings.md
+                             * the "Game.AllUnlocked" report specifically; logged as a
+                             * correlation, not a confirmed cause -- see the finding log
                              * D305/D285). Same defensive-guard shape as D255's
                              * skip-and-log-instead-of-dereferencing fix: this only prevents a
                              * crash in a state that was never valid to scan in the first
@@ -1133,7 +1133,7 @@ ALSoundState *sndPlaySfx(struct ALBankAlt_s *soundBank, s16 soundIndex, ALSoundS
          * silenced-PPK "slap"). Subtract 1 to restore the N64 mapping. This
          * expression also serves the retrigger chain (`soundIndex` recomputed
          * at the bottom of this loop from `keyMap->velocityMin`), whose values
-         * live in the same 1-based space. See docs/dev/findings.md D206. */
+         * live in the same 1-based space. See the finding log D206. */
         sound = (soundBank->instArray[0]->soundArray[soundIndex - 1]);
 
         /* D202 diag probe (temporary): trace which soundIndex resolves to
@@ -1179,7 +1179,7 @@ ALSoundState *sndPlaySfx(struct ALBankAlt_s *soundBank, s16 soundIndex, ALSoundS
          * to "which chain link was this". Remove once root-caused. */
         if (GE_ENVFLAG("GE_AUDIOTRACE")) {
             ALKeyMap *kmp = sound ? sound->keyMap : NULL;
-            /* D202/M-65: the retrigger machinery is what the user's three
+            /* D202/M-65: the retrigger machinery is what the three
              * symptoms all route through, and none of it was traced before.
              * Rare repurposed ALKeyMap: velocityMax is the retrigger PERIOD
              * in 33ms ticks, velocityMin is the NEXT soundIndex in the chain
@@ -1473,7 +1473,7 @@ void sndCreatePostEvent(ALSoundState *state, s16 eventType, s32 arg2)
      * Leaving the stub in place is not neutral. Every caller posts type 8
      * (AL_SNDP_VOL_EVT), so the stub silently removed ALL distance-based
      * volume attenuation, and with it the only per-tick contact the engine
-     * has with a playing voice. See docs/dev/findings.md D202/M-65. */
+     * has with a playing voice. See the finding log D202/M-65. */
     evt.common.type = eventType;
     evt.common.state = state;
     evt.unks32.val8 = arg2;

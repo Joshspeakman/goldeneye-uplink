@@ -13,7 +13,7 @@
 > as a two-player co-op campaign, each player on their own PC or Mac with the whole screen, through a match
 > server on the internet or on a local network. It has its own launcher, match server and installers.
 > Guide: [docs/netplay.md](docs/netplay.md). Launcher: `tools_pc/launcher/`, match server: `tools_pc/netplay/`,
-> installers: `tools_pc/installer/`. Design notes: findings `FORK-N1` to `FORK-N4` in `docs/dev/findings.md`.
+> installers: `tools_pc/installer/`.
 >
 > It began as a fork of the [GoldenEye 007 PC port](https://github.com/jkdansereau/goldeneye-pc-port) (v0.6.0)
 > and is developed on its own from here; the co-op rules build on basinwebb-ctrl's prototype (upstream issue
@@ -255,13 +255,12 @@ The docs are also published as a site:
 | Doc | What's in it |
 |---|---|
 | [User guide](docs/user-guide.md) | Controls, settings and files, ROM check, macOS setup, updating, emulator saves, troubleshooting. |
-| [About the project](docs/about.md) | Release history, testing status, how it was made, how it works. |
+| [About the project](docs/about.md) | Release history, testing status, how it works. |
 | [Roadmap](docs/ROADMAP.md) | Open work and the known-issues table. |
 | [Building](docs/building.md) | Full build and asset-extraction guide. |
 | [Internals](docs/internals.md) | Architecture and the software RSP. |
 | [Porting notes](docs/porting-notes.md) | The recurring N64-to-PC bug classes, with fixes. |
 | [Security](docs/security.md) and [Fidelity](docs/fidelity.md) | What a release installs, and how closely it tracks the original game's logic. |
-| [`docs/dev/`](docs/dev/) | The engineering record: the finding log and development process. |
 
 ## Contributing and forking
 
@@ -307,27 +306,12 @@ This port is a thin layer on a large amount of other people's work.
   `rabbitizer` (n64decomp).
 - [SDL2](https://libsdl.org) and [zlib](https://zlib.net).
 
-**Methodology**
-
-- Chris Lewis, [*"Decompiling a Nintendo 64 Game in 84 Days"*](https://blog.chrislewis.au/decompiling-a-nintendo-64-game-in-84-days/) (the Snowboard
-  Kids decompilation write-up), the agent-workflow practices in
-  [`docs/dev-process.md`](docs/dev-process.md) are adapted from it.
-
 **Contributors**
 
 - **dolent** (#120, #121, #122, #123), **italoarruda** (#106, #107, #108, #109),
   **danturn** (#95 macOS, #96), **Julio C. Rocha** (#88 macOS Intel groundwork),
   **f1zz1ec0ke** (#137 frame interpolation), **JosephAHK** (#133), and
   **MST246** (the #125 investigation), plus everyone who filed issues.
-
-**Consultation**
-
-- **f1zz1ec0ke** ([GitHub](https://github.com/f1zz1ec0ke)): LLM consultation on model
-  tuning, agent harnesses, and agentic strategy throughout the port's development
-  (and the author of the #137 frame-interpolation design noted above).
-
-The models and tools used to develop the port are listed in
-[About the project](docs/about.md#tools-and-models-used-to-develop-the-port).
 
 ## Legal
 

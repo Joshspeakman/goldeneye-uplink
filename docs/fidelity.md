@@ -25,7 +25,7 @@ edits on the release branch are finding-gated (for example the D519
 front-end options work, and a model-c scripted-camera clamp removal
 that returned those files to pure decompilation). The full engineering
 record behind each item is in the project's finding log
-([`docs/dev/findings.md`](https://github.com/jkdansereau/goldeneye-pc-port/blob/main/docs/dev/findings.md)).
+([`the finding log`](https://github.com/jkdansereau/goldeneye-pc-port/blob/main/docs/dev/findings.md)).
 
 ## The rule and what was checked
 

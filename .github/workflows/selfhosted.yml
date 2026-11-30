@@ -3,8 +3,7 @@
 # Runs the build + the 21-level headless sweep (tools_pc/verify.sh) on the
 # self-hosted runner, the one machine that has a legal ROM.
 # This is the job class ci.yml explicitly does NOT do: CI is build-only, no
-# ROM, so runtime checks live here. Setup + rollout plan (gitignored, local):
-#   docs/dev/notes/SELFHOSTED-RUNNER-PLAN.md
+# ROM, so runtime checks live here.
 #
 # Persistence model — everything lives under the runner's own paths, managed
 # by the pipeline; no hand-maintained directories:
@@ -39,7 +38,7 @@
 #   - NEVER add `pull_request`: unreviewed fork code must not be routable to
 #     a runner that can see the ROM.
 #
-# Leak rules (docs/dev/notes/AGENT-VM-FORGEJO-PLAN.md checklist):
+# Leak rules:
 #   - The ROM + sidecars live only in the runner's local seed dir (never in
 #     actions/cache); nothing in this workflow uploads from data/.
 #   - Artifacts here are console logs + a JSON verdict only. Rendered frames

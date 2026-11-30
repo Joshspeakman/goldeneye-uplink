@@ -7,7 +7,7 @@
  * macro in include/PR/abi.h is redefined (port/include/mixer.h, included
  * under #ifdef PORT) to call one of the Impl functions below immediately,
  * against a small software "DMEM" scratch buffer — the Perfect Dark PC
- * port's macro-swap trick (docs/dev/AUDIO-PLAN.md), adapted to GE's ABI.
+ * port's macro-swap trick (the dev note AUDIO-PLAN), adapted to GE's ABI.
  *
  * GE uses the classic IDO libaudio ABI, not PD's differently-shaped naudio
  * "New" ABI — verified against every call site in src/libultra/audio/*.c
@@ -19,7 +19,7 @@
  * GE's aSetBuffer(flags, in, out, count) sets a small persistent context
  * that several opcodes read instead of taking DMEM addresses/counts
  * directly (see MixerCtx below) — reconstructed from reading every call
- * site (docs/dev/findings.md D199), not from RSP disassembly.
+ * site (the finding log D199), not from RSP disassembly.
  */
 
 #include <stdio.h>
@@ -514,7 +514,7 @@ void aPoleFilterImpl(u32 flags, u16 gain, u32 stateAddr)
 {
     /* PC port (D199): identity passthrough — reverb/chorus tone-shaping
      * (CUSTOM_FX_PARAMS_N) is not implemented. Affects reverb/chorus
-     * character only, not silence/garbling (docs/dev/AUDIO-PLAN.md risk 1).
+     * character only, not silence/garbling (the dev note AUDIO-PLAN risk 1).
      * DMEM in-place buffer (sCtx set by the caller's aSetBuffer(buf,buf,..))
      * is left untouched, which is the correct no-op for this filter shape. */
     (void)flags; (void)gain; (void)stateAddr;

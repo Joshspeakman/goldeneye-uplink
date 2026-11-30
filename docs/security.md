@@ -31,7 +31,7 @@ converter tools, with a hard-fail guard against a ROM image or oversized
 blob sneaking in. The v0.5.0 artifacts themselves were not re-unpacked
 locally; they are built by the same scripts. The full engineering record
 behind each item is in the project's finding log
-([`docs/dev/findings.md`](https://github.com/jkdansereau/goldeneye-pc-port/blob/main/docs/dev/findings.md)).
+([`the finding log`](https://github.com/jkdansereau/goldeneye-pc-port/blob/main/docs/dev/findings.md)).
 
 ## What a release actually installs
 

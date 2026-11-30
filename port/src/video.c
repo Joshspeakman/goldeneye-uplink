@@ -583,7 +583,7 @@ f32 portRoomPoolScale(void)
      * cover Statue's full 487 KB room set, but that build corrupted model
      * anim state on the MENU-driven Statue path (D156 NaN frames; direct
      * -level_22 boots stayed clean headless). Reverted to sqrt + 2.0 cap,
-     * the user-verified working state. Do not re-apply without the capture-bat
+     * the verified working state. Do not re-apply without the capture-bat
      * repro data (scratch/d294_capture.bat -> D156 hexdump + GE_D294BANK). */
     t = powf(portDrawDistanceMultiplier(), 0.66f);   /* D294 2026-09-30: was sqrtf; 4^0.66 = 2.5 */
     if (t > scale) { scale = t; }
@@ -1547,7 +1547,7 @@ void videoPumpEvents(void)
     for (int k = 1; k < 3; k++) {
         for (int n = SDL_AtomicSet(&s_hotkeyPosted[k], 0); n > 0; n--) videoHotkey(k);
     }
-    {   /* GE_KEYSCRIPT="<ms>:ESC;<ms>:F10;..." (test probe, docs/dev/GE-ENV-PROBES.md): push real key presses into
+    {   /* GE_KEYSCRIPT="<ms>:ESC;<ms>:F10;..." (test probe, the dev note GE-ENV-PROBES): push real key presses into
          * the SDL queue at those times after the first pump, so either thread's drain can take them, as with a
          * real keyboard. */
         static const char *ks = (const char *)-1;

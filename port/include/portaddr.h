@@ -23,7 +23,7 @@
  *
  * On Windows/Linux the window starts at host address 0, so `(u32)ptr ==
  * offset` and the pointer IS the N64 address. Native arm64 macOS cannot map
- * below 4 GiB (__PAGEZONE; docs/dev/MACOS-ARM64-PLAN.md sec 1), so there the
+ * below 4 GiB (__PAGEZONE; the dev note MACOS-ARM64-PLAN sec 1), so there the
  * whole range is shifted up by PORT_ADDR_BASE = 16 TiB. Every game-visible
  * 32-bit value is then IDENTICAL to the x86_64 build; only the u32->host
  * direction adds the base. PORT_ADDR_BASE is 0 everywhere but arm64 macOS,

@@ -180,7 +180,7 @@ void sub_GAME_7F09BAC4(s32 find, s32 replacement) {
      * union memory, just correctly typed) instead of through the
      * mistyped `ChrRecord.chrflags` alias. Semantics-preserving on N64
      * (identical bytes, identical result) and the D3x pointer-width ABI
-     * class documented in AGENTS.md / docs/dev/findings.md. */
+     * class documented in docs/porting-notes.md. */
     ObjectRecord* var_v0;
 #else
     ChrRecord* var_v0;

@@ -25,7 +25,7 @@ ROMID="${1:-ntsc-final}"
 BUILD_DIR="${BUILD_DIR:-build-pc}"
 
 # ---------------------------------------------------------------------------
-# Windows toolchain env guard (see AGENTS.md "Build" — the recurring
+# Windows toolchain env guard (the recurring
 # "Cannot create temporary file in C:\Windows\: Permission denied" link
 # failure).
 #
@@ -70,7 +70,7 @@ if [ -n "${MSYSTEM:-}" ] && [ -z "${GE_PC_BUILD_VIA_NATIVE:-}" ]; then
         echo "Install it (see docs/building.md) or point GE_MSYS2_ROOT at the MSYS2 root, e.g. GE_MSYS2_ROOT='C:\msys64'." >&2
         exit 1
     }
-    # Failure mode 3 (AGENTS.md): the toolchain's DLL dir must be on PATH,
+    # Failure mode 3: the toolchain's DLL dir must be on PATH,
     # and ahead of any other cmake/gcc. Only mingw64/bin — NOT usr/bin:
     # from a Git Bash shell that would swap in MSYS2's cygpath/mktemp,
     # whose /tmp is a different Windows dir than this bash's /tmp.
