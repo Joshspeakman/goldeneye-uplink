@@ -132,6 +132,9 @@ bundle_dep "$OUT/$EXE_NAME" "@executable_path"
 bundle_sdl3_if_needed
 strip_rpaths "$OUT/$EXE_NAME"
 for f in ${SIGN_LIST[@]+"${SIGN_LIST[@]}"}; do strip_rpaths "$f"; done
+# The linker's debug map (the object files' build paths, of no use on another machine) is dropped; the symbol table
+# stays, so crash addresses still resolve to functions.
+for f in "$OUT/$EXE_NAME" ${SIGN_LIST[@]+"${SIGN_LIST[@]}"}; do strip -S "$f" 2>/dev/null || true; done
 
 # Ad-hoc sign everything we rewrote (libs first, exe last). Without this an
 # arm64 binary is killed on launch ("Killed: 9").
