@@ -110,6 +110,7 @@ def system_summary(process, since):
             ii = fr.get("imageIndex", -1)
             image = images[ii] if isinstance(ii, int) and 0 <= ii < len(images) else "?"
             sym = fr.get("symbol") or hex(fr.get("imageOffset", 0))
+            sym = sym if len(sym) <= 96 else sym[:96] + "…"      # (C++ names can run to thousands)
             lines.append(f"  {i}  {image}  {sym} + {fr.get('symbolLocation', 0)}")
     return "\n".join(lines) or None
 
