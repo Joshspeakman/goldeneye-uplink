@@ -1267,10 +1267,28 @@ class LaunchView(QWidget):
                 return
             text, start = crash.report(build, options, crash.ended(code), [why, f"Played: {time.time() - started:.0f} s"],
                                        crash.apple_text(ips, build) if ips else None, log)
-            for private in {self.name_row.text.strip(), self.join_row.text.strip()} - {"", "Player"}:   # the player's name, a room code
-                text, start = text.replace(private, "(private)"), start.replace(private, "(private)")
+            for private, shown in self.private_words():   # the player's name, a room code, servers, the lobby
+                text, start = text.replace(private, shown), start.replace(private, shown)
             crash.present(self, f"{crash.GAME} stopped unexpectedly.", text, why or crash.ended(code), crash.save(text, self.data), start)
         finish()
+
+    def private_words(self):
+        """What a crash report must not carry, longest first, with what stands in for it: the player's name and room
+        code, every match server and lobby this launcher knows (a game's log can name its server), and, should a
+        game ever print one, the passphrase and token."""
+        words = {w: "(private)" for w in (self.name_row.text.strip(), self.join_row.text.strip(),
+                                          self.pass_row.text.strip(), self.token_row.text.strip()) if w and w != "Player"}
+        places = [self.server_row.text, self.lobby_url_row.text, (self.running or {}).get("address", "")] + list(self.servers)
+        if self.server_addr:
+            places.append(net.show_server(self.server_addr))
+        for t in places:
+            try:
+                host, _ = edgegap.split_address(t)
+            except ValueError:
+                continue
+            if host not in ("localhost", "127.0.0.1"):
+                words.update({t.strip(): "(server)", host: "(server)"})
+        return sorted(words.items(), key=lambda kv: -len(kv[0]))
 
     def check_game(self):
         if self.process and self.process.poll() is None:
