@@ -1,0 +1,247 @@
+"""The crash log (Files, "Keep a crash log": on unless the player turns it off).
+
+When the game stops unexpectedly the launcher writes a short text report, saves it in the data folder's crash-logs
+folder (the newest 20 kept), shows it, and offers to send it. What goes in is what helps find the fault and nothing
+about the player: the game and its build, how it ended, the system's crash summary (the faulting thread's first frames,
+macOS) when it died on a signal, the system and machine, the display options, and the end of the game's log. The home
+folder, the account and full name, the computer's name, drive names, network and hardware addresses are replaced
+wherever they appear. Nothing leaves the computer by itself: Send report opens a GitHub issue page with the text filled
+in, which the player reads and submits (or closes) in the browser.
+"""
+from __future__ import annotations
+
+import datetime
+import getpass
+import json
+import os
+import platform
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+REPOSITORY = "Joshspeakman/goldeneye-uplink"   # where Send report files the report (GitHub issues)
+GAME = "GoldenEye 007"
+KEPT, FRAMES, LOG_LINES, URL_MAX = 20, 14, 30, 7600
+TOGGLE = "Keep a crash log"
+NOTE = "Nothing personal; sent only if you press Send report"
+CAPTION = ("If the game stops unexpectedly, a short log is saved and shown to you, with a button to send it as a report. "
+           "It holds the game and its version, the error and where it stopped, your system version and computer model. "
+           "Nothing personal is collected: no name, no files, no game media. Nothing is sent unless you press Send report.")
+
+
+def _full_name():
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0]
+    except Exception:
+        return ""
+
+
+def _word(w):
+    return r"(?<![A-Za-z0-9])" + re.escape(w) + r"(?![A-Za-z0-9])"
+
+
+def scrub(text, home=None, user=None, full_name=None, host=None):
+    """Everything that could say who or where the player is, replaced (the real values by default)."""
+    home = os.path.expanduser("~") if home is None else home
+    user = getpass.getuser() if user is None else user
+    full_name = _full_name() if full_name is None else full_name
+    host = socket.gethostname() if host is None else host
+    s = text
+    if len(home) > 1:
+        s = s.replace(home, "~")
+        if os.sep == "\\":
+            s = s.replace(home.replace("\\", "/"), "~")
+    if len(user) > 1:
+        s = re.sub(re.escape("/Users/" + user), "~", s, flags=re.I)
+        s = re.sub(re.escape("/home/" + user), "~", s, flags=re.I)
+        s = re.sub(_word(user), "user", s, flags=re.I)
+    if len(full_name) > 2:
+        s = re.sub(_word(full_name), "user", s, flags=re.I)
+    if len(host) > 1:
+        s = re.sub(_word(host), "this-computer", s, flags=re.I)
+        bare = host[:-6] if host.endswith(".local") else host
+        if len(bare) > 2:
+            s = re.sub(_word(bare), "this-computer", s, flags=re.I)
+    s = re.sub(r"(/Users|/home)/[^/\s]+", r"\1/someone", s)
+    s = re.sub(r"[A-Za-z]:\\Users\\[^\\\s]+", r"C:\\Users\\someone", s)
+    s = re.sub(r"/Volumes/[^/\n]+", "/Volumes/drive", s)
+    s = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "(e-mail)", s)
+    s = re.sub(r"(?<![0-9.])(?!(?:127\.0\.0\.1|0\.0\.0\.0)(?![0-9.]))(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])", "(address)", s)
+    s = re.sub(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])", "(hardware address)", s)
+    s = re.sub(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", "(id)", s)
+    return s
+
+
+def system_summary(process, since):
+    """macOS: the exception and the faulting thread's first frames from the diagnostic report the system wrote for
+    `process` after `since` (seconds since the epoch). Nothing else of that file is used."""
+    folder = Path.home() / "Library/Logs/DiagnosticReports"
+    if sys.platform != "darwin" or not folder.is_dir():
+        return None
+    files = [f for f in folder.glob(process + "-*.ips") if f.stat().st_mtime >= since - 2]
+    if not files:
+        return None
+    try:
+        text = max(files, key=lambda f: f.name).read_text(encoding="utf-8", errors="replace")
+        body = json.loads(text[text.index("\n"):])
+    except (OSError, ValueError):
+        return None
+    lines = []
+    ex = body.get("exception") or {}
+    if ex:
+        lines.append("Exception: " + " ".join(str(ex[k]) for k in ("type", "signal", "subtype") if isinstance(ex.get(k), str)))
+    term = body.get("termination") or {}
+    if isinstance(term.get("indicator"), str):
+        lines.append("Termination: " + term["indicator"])
+    images = [i.get("name", "?") for i in body.get("usedImages", [])]
+    threads = body.get("threads", [])
+    fault = body.get("faultingThread")
+    if not isinstance(fault, int):
+        fault = next((k for k, t in enumerate(threads) if t.get("triggered")), 0)
+    if 0 <= fault < len(threads):
+        lines.append(f"Faulting thread {fault}:")
+        for i, fr in enumerate(threads[fault].get("frames", [])[:FRAMES]):
+            ii = fr.get("imageIndex", -1)
+            image = images[ii] if isinstance(ii, int) and 0 <= ii < len(images) else "?"
+            sym = fr.get("symbol") or hex(fr.get("imageOffset", 0))
+            lines.append(f"  {i}  {image}  {sym} + {fr.get('symbolLocation', 0)}")
+    return "\n".join(lines) or None
+
+
+def wait_for_summary(process, since, seconds=12.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        s = system_summary(process, since)
+        if s:
+            return s
+        time.sleep(0.5)
+    return None
+
+
+def _machine():
+    if sys.platform == "darwin":
+        def ctl(name):
+            try:
+                return subprocess.run(["/usr/sbin/sysctl", "-n", name], capture_output=True, text=True, timeout=5).stdout.strip()
+            except Exception:
+                return "?"
+        return f"macOS {platform.mac_ver()[0]}", f"{ctl('hw.model')} ({ctl('machdep.cpu.brand_string')})"
+    return f"{platform.system()} {platform.release()}", f"{platform.machine()} ({platform.processor() or '?'})"
+
+
+def ended(code):
+    """How the run ended, from the game's exit code (negative: the signal that ended it)."""
+    if code is not None and code < 0:
+        try:
+            name = signal.Signals(-code).name
+        except ValueError:
+            name = "signal"
+        return f"crashed on signal {-code} ({name})"
+    if code is not None and code >= 0xC0000000:
+        return f"ended with exception {code:#010x}"
+    return f"exit status {code}"
+
+
+def compose(build, options, end, details, system, log):
+    os_line, mac = _machine()
+    lines = [f"{GAME}: crash report", "", f"Game: {GAME}", f"Build: {build}", f"System: {os_line}", f"Computer: {mac}",
+             f"Options: {options}", "", f"Ended: {end}"]
+    lines += ["  " + d for d in details if d]
+    if system:
+        lines += ["", system]
+    tail = [l for l in log.splitlines() if l.strip()][-LOG_LINES:]
+    if tail:
+        lines += ["", "Session log (last lines):"] + tail
+    lines += ["", "Nothing personal is in this report: no name, no files, no game media."]
+    return scrub("\n".join(lines))
+
+
+def save(text, data: Path):
+    """Saved in <data>/crash-logs, the newest KEPT kept."""
+    folder = data / "crash-logs"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        f = folder / ("crash-" + datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + ".txt")
+        f.write_text(text, encoding="utf-8")
+        old = sorted((p for p in folder.glob("*.txt")), key=lambda p: p.name[-23:], reverse=True)
+        for extra in old[KEPT:]:
+            try:
+                extra.unlink()
+            except OSError:
+                pass
+        return f
+    except OSError:
+        return None
+
+
+def _escape(s):
+    return urllib.parse.quote(s, safe="-._~")      # '+', '&' and '=' escaped too ('+' would read as a space)
+
+
+def issue_url(title, text):
+    """The GitHub page that files the report: a new issue with the title and text filled in, for the player to submit,
+    kept under the length GitHub accepts by cutting the log."""
+    base = f"https://github.com/{REPOSITORY}/issues/new?labels=crash&title={_escape(title)}&body="
+    tail = "\n```\n\nWhat were you doing when it stopped? (optional)\n"
+    body, keep = "```\n" + text + tail, len(text)
+    while len(base) + len(_escape(body)) > URL_MAX and keep > 200:
+        keep = keep * 4 // 5
+        body = "```\n" + text[:keep] + "\n… (cut: the whole log is in the game's crash-logs folder)" + tail
+    return base + _escape(body)
+
+
+def title(why):
+    why = why if len(why) <= 90 else why[:90] + "…"
+    return scrub(f"Crash: {GAME}: {why}")
+
+
+def present(parent, heading, text, why, file):
+    """The window a crash brings up: the log as saved, and what to do with it."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices, QFont, QGuiApplication
+    from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+    d = QDialog(parent)
+    d.setWindowTitle(f"{GAME} crash log")
+    d.resize(640, 520)
+    lay = QVBoxLayout(d)
+    h = QLabel(heading)
+    f = h.font(); f.setBold(True); f.setPointSize(f.pointSize() + 4); h.setFont(f)
+    lay.addWidget(h)
+    about = QLabel("This is the crash log that was saved. It holds the game, the error and your system version: nothing personal, "
+                   "no files, no game media.")
+    about.setWordWrap(True); lay.addWidget(about)
+    box = QPlainTextEdit(text); box.setReadOnly(True)
+    mono = QFont("Menlo" if sys.platform == "darwin" else "Consolas" if os.name == "nt" else "monospace"); mono.setStyleHint(QFont.Monospace)
+    box.setFont(mono); lay.addWidget(box, 1)
+    send_note = QLabel("Send report opens a GitHub page with this text filled in. You read it there and choose whether to submit it; "
+                       "nothing is sent before that.")
+    send_note.setWordWrap(True); lay.addWidget(send_note)
+    row = QHBoxLayout(); lay.addLayout(row)
+    copy = QPushButton("Copy"); copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(text)); row.addWidget(copy)
+    if file:
+        show = QPushButton("Show the file")
+        show.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(file.parent))))
+        row.addWidget(show)
+    row.addStretch(1)
+    close = QPushButton("Close"); close.clicked.connect(d.accept); row.addWidget(close)
+    send = QPushButton("Send report…"); send.setDefault(True)
+    send.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromEncoded(issue_url(title(why), text).encode("ascii"))))
+    row.addWidget(send)
+    d.exec()
+
+
+def ask(parent, on):
+    """The option, asked with its wording in full: returns the choice."""
+    from PySide6.QtWidgets import QCheckBox, QMessageBox
+    m = QMessageBox(parent)
+    m.setWindowTitle("Crash Log"); m.setText("Crash Log"); m.setInformativeText(CAPTION)
+    box = QCheckBox(TOGGLE); box.setChecked(on); m.setCheckBox(box)
+    m.addButton("Done", QMessageBox.AcceptRole)
+    m.exec()
+    return box.isChecked()

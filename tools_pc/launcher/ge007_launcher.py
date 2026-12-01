@@ -65,6 +65,7 @@ from ge7data import (AIMS, ASPECTS, CHARACTERS, CONTROLS, DIFFICULTIES, HANDICAP
                      sha16)
 from ge7pad import Pad  # noqa: E402
 import ge7photos  # noqa: E402
+import ge7crash as crash  # noqa: E402  (the crash log)
 
 IS_WIN, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
 GAME_EXE = "ge007.x86_64.exe" if IS_WIN else ("ge007.aarch64" if IS_MAC else "ge007.x86_64")
@@ -330,7 +331,10 @@ class LaunchView(QWidget):
         files = Section("Files", [Row("folder", "Game Folder", [("", "Open", "The game, its settings and saves")], activate=self.open_files),
                                   Row("log", "Last Log", [("", "Open", "What the game wrote the last time it ran")], activate=self.open_log),
                                   Row("guide", "Your Own Server", [("", "Open the guide", "Run a match server of your own (tools/netplay/SERVER.md)")],
-                                      activate=self.open_server_guide)],
+                                      activate=self.open_server_guide),
+                                  # the crash log (ge7crash.py): on unless turned off; choosing it shows its wording in full
+                                  Row("crashlog", "Crash Log", [(1, crash.TOGGLE, crash.NOTE), (0, "Off", "No log is kept or shown")],
+                                      0 if self.prefs.get("crashLog", True) else 1, activate=self.ask_crash_log)],
                         headline=lambda: "Folder · Log",
                         summary=lambda: "Folder, last log, your own server")
         self.sections = [display, controls, game, files]
@@ -1036,6 +1040,38 @@ class LaunchView(QWidget):
         self.watch.start()
         return True
 
+    def ask_crash_log(self):
+        on = crash.ask(self, bool(self.prefs.get("crashLog", True)))
+        self.prefs["crashLog"] = on
+        for sec in self.sections:
+            for r in sec.rows:
+                if r.key == "crashlog":
+                    r.index = 0 if on else 1
+        self._save_prefs()
+        self.update()
+
+    def show_crash(self, code, started):
+        """The crash log: the report composed (after the system's summary of a crash on a signal, on macOS), saved, shown."""
+        try:
+            log = (self.data / "ge007.log").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log = ""
+        why = next((l.strip() for l in reversed(log.splitlines()) if any(w in l.lower() for w in ("error", "fatal", "crash", "assert"))), "")
+        options = (f"{self.screen_row.label}, {self.size_row.label}, VSync {self.vsync_row.label}, {self.cap_row.label}, "
+                   f"AA {self.aa_row.label}, {'single player' if self.mode == 'solo' else 'network play'}")
+        build = build_identity(self.exe) if self.exe.exists() else "?"
+        tries = [24 if code is not None and code < 0 and sys.platform == "darwin" else 0]
+
+        def finish():
+            system = crash.system_summary(self.exe.name, started) if tries[0] else None
+            if tries[0] and not system:
+                tries[0] -= 1
+                QTimer.singleShot(500, finish)          # macOS writes its summary a moment after the game ends
+                return
+            text = crash.compose(build, options, crash.ended(code), [why, f"Played: {time.time() - started:.0f} s"], system, log)
+            crash.present(self, f"{crash.GAME} stopped unexpectedly.", text, why or crash.ended(code), crash.save(text, self.data))
+        finish()
+
     def check_game(self):
         if self.process and self.process.poll() is None:
             return
@@ -1071,9 +1107,13 @@ class LaunchView(QWidget):
                     self.lobby_row_changed(self.l_mission)
             else:
                 self.lobby_note = "Match over. The host can start another."
+        elif code not in (0, None) and self.prefs.get("crashLog", True):
+            self.show_crash(code, self.started)
         elif code not in (0, None) and time.time() - self.started < 600:
             QMessageBox.warning(self, "GoldenEye 007 stopped unexpectedly",
                                 "Open Files, Last Log to see what the game wrote before it stopped.")
+        if was_match and code is not None and code < 0 and self.prefs.get("crashLog", True):
+            self.show_crash(code, self.started)      # a match that ended in a crash (a signal): its log too
 
     def read_status(self):
         out = {}
