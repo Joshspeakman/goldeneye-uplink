@@ -45,7 +45,7 @@ cp "$build/netplay-build.txt" "$dest/"
 ditto "$launcher" "$dest/GoldenEye Launcher.app"
 # a match server of your own (the launcher's Files, Your Own Server opens SERVER.md)
 mkdir -p "$dest/tools/netplay"
-cp "$repo/tools_pc/netplay/"{ge7server.py,Dockerfile,fly.toml,SERVER.md} "$dest/tools/netplay/"
+cp "$repo/tools_pc/netplay/"{ge7server.py,Dockerfile,fly.toml,edgegap.py,edgegap.json,SERVER.md} "$dest/tools/netplay/"
 cat > "$dest/READ ME.txt" <<'EOF'
 GoldenEye 007 PC port, network play build (macOS, Apple silicon)
 

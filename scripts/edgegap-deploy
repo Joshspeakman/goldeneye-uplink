@@ -1,0 +1,7 @@
+#!/bin/sh
+# Start the match server on Edgegap and print its address (host:port) and request id.
+#   EDGEGAP_API_TOKEN=... ./scripts/edgegap-deploy [--ip <a player's public IP> ...]
+# With no --ip, your own public address places it. Players type the printed host:port under Match Server.
+# Settings: tools_pc/netplay/edgegap.json (EDGEGAP_APP / EDGEGAP_VERSION override its app and version).
+root=$(cd "$(dirname "$0")/.." && pwd)
+exec python3 "$root/tools_pc/netplay/edgegap.py" deploy --config "$root/tools_pc/netplay/edgegap.json" "$@"

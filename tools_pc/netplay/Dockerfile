@@ -1,4 +1,5 @@
-# ge7server in a container (Fly.io builds this remotely: no local Docker needed). Standard library only.
+# ge7server in a container: Fly.io builds it remotely (no local Docker needed), and the Edgegap server
+# workflow (.github/workflows/edgegap-server.yml) builds it for Edgegap. Standard library only.
 FROM python:3.13-slim
 COPY ge7server.py /app/ge7server.py
 USER nobody

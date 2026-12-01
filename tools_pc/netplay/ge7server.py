@@ -14,6 +14,10 @@ The host's launcher runs this in-process for a game on the local network
 (``--single``-style: an empty room code joins the only room); the same file
 runs on the internet for room codes (``python ge7server.py --port 2360``).
 
+On SIGTERM (a stop, a deploy, or Edgegap's time limit) every room is told the
+server is closing and it exits 0. On Edgegap (ARBITRIUM_DELETE_URL set) it also
+stops its own deployment after EDGEGAP_IDLE_MINUTES (10) with nobody connected.
+
 The game side is port/src/netplay.c; keep the message sizes in step with it.
 """
 from __future__ import annotations
@@ -24,8 +28,10 @@ import json
 import math
 import os
 import secrets
+import signal
 import struct
 import time
+import urllib.request
 
 PROTO = 4                  # 4: the server says whom it waits for; a game can reconnect and resume; loading notices
 PROTOS = (3, 4)            # 3 = the 2026-11-27 beta, still served (it gets none of the 4 messages)
@@ -429,6 +435,10 @@ class Server:
         self.tokens = {}              # token -> (match, seat)
         self._server = None
         self._tasks = []
+        self.connections = 0          # open connections, launchers' and games'
+        self.last_busy = time.monotonic()
+        self.idle_stop = None         # (seconds, function): stop this deployment when nobody was here that long
+        self.writers = set()
 
     # ---- lobby ------------------------------------------------------------
 
@@ -630,7 +640,21 @@ class Server:
 
     # ---- plumbing ---------------------------------------------------------
 
+    def busy(self):
+        return self.connections > 0 or bool(self.rooms) or any(not m.over for m, _ in self.tokens.values())
+
     async def handle(self, reader, writer):
+        self.connections += 1
+        self.writers.add(writer)
+        self.last_busy = time.monotonic()
+        try:
+            await self._handle(reader, writer)
+        finally:
+            self.connections -= 1
+            self.writers.discard(writer)
+            self.last_busy = time.monotonic()
+
+    async def _handle(self, reader, writer):
         try:
             sock = writer.get_extra_info("socket")
             if sock is not None:
@@ -653,6 +677,13 @@ class Server:
             await asyncio.sleep(1.0)
             n += 1
             now = time.monotonic()
+            if self.busy():
+                self.last_busy = now
+            elif self.idle_stop and now - self.last_busy > self.idle_stop[0]:
+                seconds, stop = self.idle_stop
+                self.idle_stop = None
+                log(f"nobody here for {seconds / 60:g} minutes: stopping this deployment")
+                asyncio.get_running_loop().run_in_executor(None, stop)
             for room in list(self.rooms.values()):
                 if n % 2 == 0:
                     for m in room.members:
@@ -695,6 +726,19 @@ class Server:
         self._tasks.append(asyncio.ensure_future(self.housekeeping()))
         self._tasks.append(asyncio.ensure_future(self.pinger()))
         return self._server.sockets[0].getsockname()[1]
+
+    async def close_all(self, why):
+        """Tell every room the server is going, then close every connection (games see the server lost)."""
+        for room in list(self.rooms.values()):
+            for m in list(room.members):
+                m.send({"t": "closed", "msg": why})
+        for w in list(self.writers):
+            try:
+                await asyncio.wait_for(w.drain(), 1)
+            except Exception:
+                pass
+            w.close()
+        self.rooms.clear()
 
     async def stop(self):
         for t in self._tasks:
@@ -741,6 +785,22 @@ def run_in_thread(port=0, host="0.0.0.0", single=True):
     return box["port"], stop
 
 
+def edgegap_self_stop():
+    """On Edgegap: a function that stops this deployment (its injected ARBITRIUM_DELETE_URL/TOKEN), else None."""
+    url, token = os.environ.get("ARBITRIUM_DELETE_URL", ""), os.environ.get("ARBITRIUM_DELETE_TOKEN", "")
+    if not url or not token:
+        return None
+
+    def stop():
+        try:
+            req = urllib.request.Request(url, method="DELETE", headers={"Authorization": token})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                log(f"self-stop: Edgegap answered {r.status}")
+        except Exception as e:                       # Edgegap's own time limit still ends it
+            log(f"self-stop failed: {e}")
+    return stop
+
+
 def main():
     ap = argparse.ArgumentParser(description="GoldenEye 007 PC port netplay match server")
     ap.add_argument("--port", type=int, default=2360)
@@ -752,7 +812,23 @@ def main():
         server = Server(single=args.single)
         port = await server.start(args.host, args.port)
         log(f"ge7server: listening on {args.host}:{port}")
-        await asyncio.Event().wait()
+        stop = edgegap_self_stop()
+        if stop:
+            minutes = float(os.environ.get("EDGEGAP_IDLE_MINUTES", "10") or 10)
+            server.idle_stop = (minutes * 60, stop)
+            log(f"on Edgegap: deployment {os.environ.get('ARBITRIUM_REQUEST_ID', '?')}; it stops itself after "
+                f"{minutes:g} minutes with nobody connected")
+        done = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, lambda s=sig: (log(f"{signal.Signals(s).name}: closing"), done.set()))
+            except (NotImplementedError, RuntimeError):     # Windows: Ctrl+C still raises KeyboardInterrupt
+                pass
+        await done.wait()
+        await server.close_all("The match server is shutting down.")
+        await server.stop()
+        log("ge7server: closed")
 
     try:
         asyncio.run(serve())
