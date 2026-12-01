@@ -1069,6 +1069,8 @@ class LaunchView(QWidget):
                 QTimer.singleShot(500, finish)          # macOS writes its summary a moment after the game ends
                 return
             text = crash.compose(build, options, crash.ended(code), [why, f"Played: {time.time() - started:.0f} s"], system, log)
+            for private in {self.name_row.text.strip(), self.join_row.text.strip()} - {"", "Player"}:   # the player's name, a room code
+                text = text.replace(private, "(private)")
             crash.present(self, f"{crash.GAME} stopped unexpectedly.", text, why or crash.ended(code), crash.save(text, self.data))
         finish()
 
