@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import json
 import unittest
 from pathlib import Path
 
@@ -35,6 +36,35 @@ class CrashLogTest(unittest.TestCase):
         self.assertLessEqual(len(u), crash.URL_MAX)
         self.assertIn("title=Crash%3A%20a%20%2B%20b", u)
         self.assertIn("%2B%200x10%20%26", u)
+
+    def test_apple_layout(self):
+        home = os.path.expanduser("~")
+        frames = [{"imageOffset": 4096 + k, "symbol": "long_cpp_name" * 30 if k == 2 else f"fn{k}", "symbolLocation": k, "imageIndex": k % 2} for k in range(30)]
+        body = {"procName": "Game", "pid": 4242, "procPath": home + "/Games/Game", "cpuType": "ARM-64", "parentProc": "launchd", "parentPid": 1,
+                "captureTime": "2026-01-01 00:00:00", "modelCode": "Mac14,6", "osVersion": {"train": "macOS 27.3", "build": "26C5047e"}, "crashReporterKey": "SECRET-MACHINE-KEY",
+                "exception": {"type": "EXC_BAD_ACCESS", "signal": "SIGSEGV", "codes": "0x1, 0x0"}, "termination": {"namespace": "SIGNAL", "code": 11, "indicator": "Segmentation fault: 11"},
+                "faultingThread": 1, "threads": [{"queue": "com.apple.main-thread", "frames": frames[:1]},
+                                                 {"triggered": True, "frames": frames, "threadState": {"x": [{"value": 1}, {"value": 2}], "pc": {"value": 19}}}],
+                "usedImages": [{"base": 4294967296, "size": 65536, "uuid": "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "name": "Game", "path": home + "/Games/Game"},
+                               {"base": 6442450944, "size": 4096, "uuid": "0e6b2b51-0000-0000-0000-000000000000", "name": "libsystem_kernel.dylib", "path": "/usr/lib/x"}]}
+        d = Path(tempfile.mkdtemp(dir=os.environ.get("CRASHLOG_TEST_DIR")))
+        try:
+            f = d / "Game-2026.ips"
+            f.write_text('{"app_name":"Game"}\n' + json.dumps(body))
+            full, start = crash.report("abc", "window", "crashed", [], crash.apple_text(f, "abc"), "last log line")
+            for sec in ("Process:", "Path:", "Identifier:", "Version:", "Code Type:", "Date/Time:", "OS Version:", "Hardware Model:", "Exception Type:",
+                        "Exception Codes:", "Termination Reason:", "Triggered by Thread:", "Thread 1 Crashed::", "Thread 0::  Dispatch queue: com.apple.main-thread",
+                        "Thread 1 crashed with ARM Thread State (64-bit):", "Binary Images:", "<1b4e28ba-2fa1-11d2-883f-0016d3cca427>", "last log line"):
+                self.assertIn(sec, full)
+            for bad in ("SECRET-MACHINE-KEY", home, "Crashed:::", "long_cpp_name" * 10):
+                self.assertNotIn(bad, full)
+            self.assertIn("Thread 1 Crashed::", start)
+            self.assertNotIn("Binary Images:", start)
+            u = crash.issue_url("Crash: x", start)
+            self.assertLessEqual(len(u), crash.URL_MAX)
+            self.assertIn("clipboard", u)
+        finally:
+            shutil.rmtree(d)
 
     def test_keeps_twenty(self):
         d = Path(tempfile.mkdtemp(dir=os.environ.get("CRASHLOG_TEST_DIR")))

@@ -1050,7 +1050,7 @@ class LaunchView(QWidget):
         self._save_prefs()
         self.update()
 
-    def show_crash(self, code, started):
+    def show_crash(self, code, started, pid=0):
         """The crash log: the report composed (after the system's summary of a crash on a signal, on macOS), saved, shown."""
         try:
             log = (self.data / "ge007.log").read_text(encoding="utf-8", errors="replace")
@@ -1060,18 +1060,19 @@ class LaunchView(QWidget):
         options = (f"{self.screen_row.label}, {self.size_row.label}, VSync {self.vsync_row.label}, {self.cap_row.label}, "
                    f"AA {self.aa_row.label}, {'single player' if self.mode == 'solo' else 'network play'}")
         build = build_identity(self.exe) if self.exe.exists() else "?"
-        tries = [24 if code is not None and code < 0 and sys.platform == "darwin" else 0]
+        tries = [40 if code is not None and code < 0 and sys.platform == "darwin" else 0]
 
         def finish():
-            system = crash.system_summary(self.exe.name, started) if tries[0] else None
-            if tries[0] and not system:
+            ips = crash.ips_path(self.exe.name, started, pid) if tries[0] else None
+            if tries[0] and not ips:
                 tries[0] -= 1
                 QTimer.singleShot(500, finish)          # macOS writes its summary a moment after the game ends
                 return
-            text = crash.compose(build, options, crash.ended(code), [why, f"Played: {time.time() - started:.0f} s"], system, log)
+            text, start = crash.report(build, options, crash.ended(code), [why, f"Played: {time.time() - started:.0f} s"],
+                                       crash.apple_text(ips, build) if ips else None, log)
             for private in {self.name_row.text.strip(), self.join_row.text.strip()} - {"", "Player"}:   # the player's name, a room code
-                text = text.replace(private, "(private)")
-            crash.present(self, f"{crash.GAME} stopped unexpectedly.", text, why or crash.ended(code), crash.save(text, self.data))
+                text, start = text.replace(private, "(private)"), start.replace(private, "(private)")
+            crash.present(self, f"{crash.GAME} stopped unexpectedly.", text, why or crash.ended(code), crash.save(text, self.data), start)
         finish()
 
     def check_game(self):
@@ -1079,6 +1080,7 @@ class LaunchView(QWidget):
             return
         self.watch.stop()
         code = self.process.returncode if self.process else 0
+        pid = self.process.pid if self.process else 0
         self.process = None
         if self.log_handle:
             self.log_handle.close()
@@ -1110,12 +1112,12 @@ class LaunchView(QWidget):
             else:
                 self.lobby_note = "Match over. The host can start another."
         elif code not in (0, None) and self.prefs.get("crashLog", True):
-            self.show_crash(code, self.started)
+            self.show_crash(code, self.started, pid)
         elif code not in (0, None) and time.time() - self.started < 600:
             QMessageBox.warning(self, "GoldenEye 007 stopped unexpectedly",
                                 "Open Files, Last Log to see what the game wrote before it stopped.")
         if was_match and code is not None and code < 0 and self.prefs.get("crashLog", True):
-            self.show_crash(code, self.started)      # a match that ended in a crash (a signal): its log too
+            self.show_crash(code, self.started, pid)      # a match that ended in a crash (a signal): its log too
 
     def read_status(self):
         out = {}
