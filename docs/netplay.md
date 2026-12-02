@@ -41,7 +41,7 @@ its address. An Edgegap server's address always has its port (`<id>.pr.edgegap.n
 The **Online** tile: a host's room is **Private** (code only) or **Public** (listed under **Find a Game** for
 everyone on the same server, version and game file), with a **Room Name** and an optional **Password** (kept and sent
 as its hash only). **Find a Game** lists the server's public rooms; picking one fills in the Join field, and a room
-with a password asks for it.
+with a password asks for it (so does joining one by a code typed or sent). A room on your own network never has one.
 
 If a server cannot be reached, runs another version, is full or has no such room, the launcher says so under
 the field the address came from, naming the server it asked.

@@ -1254,9 +1254,11 @@ class LaunchView(QWidget):
         self._save_prefs()
 
     def host_game(self):
-        first = {"t": "host", **self.identity(), "public": self.listing_row.value == "public", "rname": self.room_name}
-        if self.room_pass:
-            first["pass"] = self.room_pass
+        first = {"t": "host", **self.identity()}
+        if self.where_row.value == "online":                 # (a room on your own network: open to it, as always)
+            first.update(public=self.listing_row.value == "public", rname=self.room_name)
+            if self.room_pass:
+                first["pass"] = self.room_pass
         if self.where_row.value == "lan":
             try:
                 port, self.stop_server = ge7server.run_in_thread(LAN_PORT, "0.0.0.0", single=True)
@@ -1380,6 +1382,16 @@ class LaunchView(QWidget):
                 self.focus = ("row", rows[0].key) if rows else ("btn", "play" if msg["you"] == 0 else "leave")
             self.sync_lobby_rows()
         elif kind == "error":
+            if self.view == "connecting" and self.mode == "join" and "password" in str(msg.get("msg", "")) and self.fixed_time is None:
+                # a room with a password, joined by a code typed or sent: asked here, then joined again with its hash
+                typed = self.join_row.text.strip()
+                self.leave_lobby()
+                text, ok = QInputDialog.getText(self, "Room Password", f"{msg.get('msg', 'That room has a password.')}\nThe host can tell you it.",
+                                                QLineEdit.Password, "")
+                if ok and text:
+                    self.join_pass = (typed, self.room_hash(text))
+                    self.join_game()
+                return
             if self.view == "connecting":
                 # say which server said it: two people set to different servers otherwise just read "no such room"
                 where = "your launcher" if self.lan_text else net.show_server(self.server_addr)
