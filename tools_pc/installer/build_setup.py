@@ -25,7 +25,7 @@ NAME = "GoldenEye-007-Netplay-Setup"
 FILES = ("ge007.x86_64.exe", "SDL2.dll", "zlib1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll",
          "GoldenEye Launcher.exe", "netplay-build.txt")   # the build identity rooms compare (tools_pc/netplay/buildid.py)
 FOLDERS = ("launcher-files", "prepare-assets", "licenses")
-SERVER = ("ge7server.py", "Dockerfile", "fly.toml", "edgegap.py", "edgegap.json", "SERVER.md")      # packed from this repo as tools/netplay/
+SERVER = ("ge7server.py", "Dockerfile", "fly.toml", "edgegap.json", "SERVER.md")      # packed from this repo as tools/netplay/
 NEVER = (".z64", ".v64", ".n64", ".eep", ".ini", ".log", ".json")     # nothing of the player's, whatever folder it sits in
 
 

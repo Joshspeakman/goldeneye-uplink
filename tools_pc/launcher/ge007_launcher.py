@@ -10,10 +10,6 @@ menu writes). Network play, each player on their own machine with the whole scre
 * Host a Game, Local Network: this launcher runs the match server itself; friends join by this machine's address.
 * Join a Game: a room code (``K7Q-M4X``, or ``K7Q-M4X @ myserver.fly.dev``), or a host's address.
 
-Where the online match server comes from is the Online tile's choice (ge7edge.py): an address typed under
-Match Server (Fly.io, or any server), a running Edgegap server's address, a lobby that starts servers on
-Edgegap for a group of friends, or the player's own Edgegap account.
-
 Play is never peer to peer: online every game talks to the match server, on a local network to the host's
 launcher. When the host starts, every launcher starts its game with the match's settings (port/src/netplay.c).
 
@@ -37,15 +33,15 @@ For tests (every installed-launcher check drives these):
   GE007_LAUNCHER_NO_ART_FETCH  never download the artwork
   GE007_LAUNCHER_SCALE         draw the window at this size (0.5-1; normally it fits itself to small screens)
   GE007_LAUNCHER_SERVER        the match server for this run (as typed in the Server field)
-  GE007_LAUNCHER_SECRETS       the file the lobby passphrase and Edgegap token are kept in (instead of the
-                               player's config folder)
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -55,7 +51,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QImage, QRegion, QTransform, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QApplication, QFileDialog, QMenuBar, QMessageBox, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QLineEdit, QMenuBar, QMessageBox, QWidget
 
 HERE = Path(__file__).resolve().parent
 for extra in (HERE, HERE.parent / "netplay"):
@@ -66,8 +62,6 @@ if str(HERE) not in sys.path:
 import ge7server  # noqa: E402
 import ge7look as look  # noqa: E402
 import ge7net as net  # noqa: E402
-import ge7edge as edge  # noqa: E402
-import edgegap  # noqa: E402
 from ge7data import (AIMS, ASPECTS, CHARACTERS, CONTROLS, DIFFICULTIES, HANDICAPS, LENGTHS, MISSION_PLACE, MISSIONS,  # noqa: E402
                      SCENARIOS, STAGES, US_ROM_SHA1, WEAPONS, Ini, Row, Section, TextRow, build_identity, nearest,
                      sha16)
@@ -106,21 +100,17 @@ class Item:
         self.id, self.rect, self.kind, self.row = id, rect, kind, row     # kind: value | text | nav
 
 
-class LinkRow(Row):
-    """A row that shows a summary and opens a sheet when chosen (the match server, when the lobby or the player's
-    own Edgegap account provides it)."""
-
-    def __init__(self, key, title, label, note, activate):
-        super().__init__(key, title, [("", "", "")], activate=activate)
-        self._label, self._note = label, note
-
-    @property
-    def label(self):
-        return self._label()
-
-    @property
-    def note(self):
-        return self._note()
+def list_rooms(server, build, rom):
+    """A match server's public rooms of this build and ROM (ge7server's {"t": "list"}), or None if it sent no list."""
+    try:
+        with socket.create_connection(server, timeout=5) as conn:
+            conn.settimeout(5)
+            conn.sendall(ge7server.LOBBY_HELLO + (json.dumps({"t": "list", "build": build, "rom": rom}) + "\n").encode())
+            line = conn.makefile("rb").readline()
+        msg = json.loads(line) if line else {}
+        return msg.get("rooms") if msg.get("t") == "rooms" and isinstance(msg.get("rooms"), list) else None
+    except (OSError, ValueError):
+        return None
 
 
 class LaunchView(QWidget):
@@ -190,33 +180,19 @@ class LaunchView(QWidget):
             self.remember_server(addr, save=False)
         self.server_row = TextRow("server", "Match Server", "" if addr is None or net.is_default(addr) else net.show_server(addr), "",
                                   120, net.show_server(net.DEFAULT_SERVER) if net.DEFAULT_SERVER else "myserver.example.org")
-        # where the online match server comes from (the Online tile): see ge7edge.py
-        kinds = [k for k, _, _ in edge.PROVIDERS]
-        self.provider_row = Row("provider", "Server From", edge.PROVIDERS, kinds.index(p["provider"]) if p.get("provider") in kinds else 0)
-        secrets = edge.read_secrets()
-        self.lobby_url_row = TextRow("lobby_url", "Lobby Address", str(p.get("lobby_url") or ""),
-                                     "Your group's lobby, like lobby.example.org", 120, "lobby.example.org")
-        self.pass_row = TextRow("passphrase", "Passphrase", secrets.get("passphrase", ""),
-                                "Your group's words. Stays on this computer", 64, "the lobby's passphrase")
-        self.token_row = TextRow("token", "API Token", secrets.get("token", ""),
-                                 "Edgegap: Settings, Tokens. Stays on this computer", 160, "paste your Edgegap API token")
-        self.app_row = TextRow("eg_app", "Edgegap App", str(p.get("edgegap_app") or edge.DEFAULT_APP),
-                               "The app your match server is registered as", 64, edge.DEFAULT_APP)
-        self.version_row = TextRow("eg_version", "App Version", str(p.get("edgegap_version") or edge.DEFAULT_VERSION),
-                                   "The version to start", 32, edge.DEFAULT_VERSION)
-        for r in (self.pass_row, self.token_row):
-            r.secret = True
-        self.running = p.get("edgegap_running") if isinstance(p.get("edgegap_running"), dict) else None
-        self.stop_row = LinkRow("eg_stop", "Your Server", lambda: "Stop it",
-                                lambda: ("Running in " + self.running["location"]) if (self.running or {}).get("location")
-                                        else "Running at " + (self.running or {}).get("address", "?"),
-                                self.stop_running)
-        self.link_row = LinkRow("server_link", "Match Server", self.link_label, self.link_note, self.open_online)
-        self.starter = None
-        self.via_lobby = False               # the room's server came from the lobby (its code is handed to the lobby)
-        self.start_detail = ""
+        # the room list (the Online tile): a host's room Private or Public, its name and password (kept as its hash only:
+        # 16 hex digits of SHA-256 of "room:" and the password); Find a Game lists the match server's public rooms
+        self.listing_row = Row("listing", "Listing", [("private", "Private", "Only friends you give the code to can join"),
+                                                       ("public", "Public", "Listed under Find a Game on your match server")],
+                               1 if p.get("listing") == "public" else 0)
+        self.room_name = str(p.get("roomName") or "")[:32]
+        self.room_pass = str(p.get("roomPass") or "") if len(str(p.get("roomPass") or "")) == 16 else ""
+        self.join_pass = None                # (the Join row's text, the password's hash) picked under Find a Game; not kept
+        self.rname_row = Row("rname", "Room Name", [("", "", "")], activate=self.ask_room_name)
+        self.rpass_row = Row("rpass", "Password", [("", "", "")], activate=self.ask_room_pass)
+        self.find_row = Row("find", "Find a Game", [("", "Look", "Public rooms on your match server: pick one to join")], activate=self.find_game)
+        self.refresh_room_rows()
         self._build_settings()
-        self.check_running()
 
         self.dpr = 2.0
         self.backdrop = look.Backdrop(W, H)
@@ -379,9 +355,6 @@ class LaunchView(QWidget):
         game = Section("Game", [self.vol_row, self.intro_row, self.fps_row],
                        headline=lambda: f"Volume {self.vol_row.label}",
                        summary=lambda: f"Intro: {self.intro_row.label.lower()} · FPS counter {self.fps_row.label.lower()}")
-        online = Section("Online", self.online_rows(),
-                         headline=lambda: edge.SHORT[self.provider_row.value],
-                         summary=self.online_summary)
         files = Section("Files", [Row("folder", "Game Folder", [("", "Open", "The game, its settings and saves")], activate=self.open_files),
                                   Row("log", "Last Log", [("", "Open", "What the game wrote the last time it ran")], activate=self.open_log),
                                   Row("guide", "Your Own Server", [("", "Open the guide", "Run a match server of your own (tools/netplay/SERVER.md)")],
@@ -391,115 +364,11 @@ class LaunchView(QWidget):
                                       0 if self.prefs.get("crashLog", True) else 1, activate=self.ask_crash_log)],
                         headline=lambda: "Folder · Log",
                         summary=lambda: "Folder, last log, your own server")
+        online = Section("Online", [self.listing_row, self.rname_row, self.rpass_row, self.find_row],
+                         headline=lambda: self.listing_row.label + (" · Password" if self.room_pass else ""),
+                         summary=lambda: (self.room_name or "Your room") + " · Find a Game")
         self.sections = [display, controls, game, online, files]
-        self.online_section = online
         self._as_read = {id(r): r.index for sec in self.sections for r in sec.rows}
-
-    # ------------------------------------------------------------ where the match server comes from (Online)
-    def online_rows(self):
-        kind = self.provider_row.value
-        if kind == "lobby":
-            return [self.provider_row, self.lobby_url_row, self.pass_row]
-        if kind == "account":
-            return [self.provider_row, self.token_row, self.app_row, self.version_row] + ([self.stop_row] if self.running else [])
-        return [self.provider_row, self.server_row]
-
-    def refresh_online(self):
-        self.online_section.rows = self.online_rows()
-
-    def online_summary(self):
-        kind = self.provider_row.value
-        if kind == "lobby":
-            return self.lobby_url_row.text or "No lobby yet"
-        if kind == "account":
-            return "Your server is running" if self.running else (self.app_row.text or edge.DEFAULT_APP)
-        return self.server_row.text or "No server yet"
-
-    def link_label(self):
-        return {"lobby": "Edgegap Lobby", "account": "Your Edgegap"}.get(self.provider_row.value, "")
-
-    def link_note(self):
-        if "server_link" in self.notes:
-            return self.notes["server_link"][0]
-        kind = self.provider_row.value
-        if kind == "lobby":
-            if not self.lobby_url_row.text or not self.pass_row.text:
-                return "Choose to type your lobby's address and passphrase"
-            host = self.lobby_url_row.text.split("://")[-1].split("/")[0]
-            return (f"{host} starts a server near you" if self.mode == "host" else f"{host} says where the host's server is")
-        if not self.token_row.text:
-            return "Choose to paste your Edgegap API token"
-        if self.running:
-            return "Your server is running: " + self.running.get("address", "")
-        return "Hosting starts a server near you on your account"
-
-    def open_online(self):
-        self.stop_editing()
-        self.sheet = self.sections.index(self.online_section)
-        rows = self.online_section.rows
-        first = next((r for r in rows[1:] if isinstance(r, TextRow) and not r.text), None)
-        self.focus = ("row", (first or rows[0]).key)
-
-    def address_kind(self):
-        """fly or edgegap for an address typed under Match Server, whatever the Online choice; the lobby and the
-        player's own account only start servers for Host (a joiner pastes the host's invite)."""
-        kind = self.provider_row.value
-        return kind if kind in ("fly", "edgegap") else "fly"
-
-    def check_running(self):
-        """A server this launcher started on the player's account (kept in launcher.json): forget it once Edgegap
-        says it has stopped (Edgegap's time limit, its own idle stop, or the dashboard)."""
-        if not self.running or self.fixed_time is not None:
-            return
-        rid, token = self.running.get("request_id", ""), self.token_row.text.strip()
-        if not rid or not token:
-            return
-
-        def go():
-            try:
-                gone = edgegap.state_of(edgegap.status(token, rid)) == "gone"
-            except edgegap.EdgegapError:
-                return
-            if gone:
-                QTimer.singleShot(0, self, lambda: self.forget_running(rid))
-        threading.Thread(target=go, name="edgegap-check", daemon=True).start()
-
-    def forget_running(self, rid):
-        if self.running and self.running.get("request_id") == rid:
-            self.running = None
-            self.refresh_online()
-            self._save_prefs()
-
-    def stop_running(self, wait=False):
-        """Stop the server this launcher started on the player's own Edgegap account."""
-        if not self.running:
-            return True
-        rid, token = self.running.get("request_id", ""), self.token_row.text.strip()
-        if not token:
-            self.notes["server_link"] = ("Paste your API token first: it is needed to stop the server.", look.STAMP)
-            return False
-        if wait:                                        # quitting: stop it before the window goes
-            try:
-                edgegap.stop(token, rid)
-            except edgegap.EdgegapError as err:
-                QMessageBox.warning(self, "GoldenEye 007", f"Edgegap didn't stop your server: {err}\n\n"
-                                    f"Stop it in Edgegap's dashboard (deployment {rid}).")
-                return False
-            self.running = None
-            self._save_prefs()
-            return True
-        self.notes["server_link"] = ("Stopping your server…", look.PAPER_DIM)
-
-        def done(ok, text):
-            def ui():
-                if ok:
-                    self.notes.pop("server_link", None)
-                    self.forget_running(rid)
-                else:
-                    self.notes["server_link"] = (text, look.STAMP)
-            QTimer.singleShot(0, self, ui)
-        edge.stop_in_background(token, rid, done)
-        return True
 
     def write_settings(self):
         """Write the rows the player changed into the ini; everything else in it is left as it is."""
@@ -570,13 +439,7 @@ class LaunchView(QWidget):
             return
         server = self.my_server()
         self.prefs.update(mode=self.mode, where=self.where_row.value, join=self.join_row.text.strip(),
-                          name=self.name_row.text.strip(), provider=self.provider_row.value,
-                          lobby_url=self.lobby_url_row.text.strip(), edgegap_app=self.app_row.text.strip(),
-                          edgegap_version=self.version_row.text.strip())
-        if self.running:
-            self.prefs["edgegap_running"] = self.running
-        else:
-            self.prefs.pop("edgegap_running", None)
+                          name=self.name_row.text.strip(), listing=self.listing_row.value, roomName=self.room_name, roomPass=self.room_pass)
         if not os.environ.get("GE007_LAUNCHER_SERVER"):
             self.prefs["relay"] = net.save_server(server) if server is not None and not net.is_default(server) else ""
             self.prefs["servers"] = list(self.servers)
@@ -693,16 +556,9 @@ class LaunchView(QWidget):
         elif self.mode == "solo":
             self.note = "F10 in the game opens every setting. What you change here is saved when you press Play."
         elif self.mode == "host":
-            kind = self.provider_row.value
             self.note = ("Your launcher is the server: friends on your network join by this machine's address."
                          if self.where_row.value == "lan" else
-                         "Your lobby starts a match server near you; friends in the same lobby join with no code typed."
-                         if kind == "lobby" else
-                         "Opening the room starts a match server on your Edgegap account; quitting offers to stop it."
-                         if kind == "account" else
                          "The room lives on the match server; nobody has to open a port.")
-        elif self.provider_row.value == "lobby":
-            self.note = "With your lobby, Join finds the host's server and room: leave the code empty, or type it."
         else:
             self.note = "A code from a host on another server reads K7Q-M4X @ their.server: type it as it was sent."
 
@@ -710,14 +566,9 @@ class LaunchView(QWidget):
     def dossier_rows(self):
         if self.mode == "solo":
             return [self.screen_row, self.cap_row, self.invpad_row]
-        kind = self.provider_row.value
         if self.mode == "host":
-            if self.where_row.value != "online":
-                return [self.where_row, self.name_row]
-            return [self.where_row, self.name_row, self.link_row if kind in ("lobby", "account") else self.server_row]
+            return [self.where_row, self.name_row] + ([self.server_row] if self.where_row.value == "online" else [])
         rows = [self.join_row, self.name_row]
-        if kind == "lobby" and "@" not in self.join_row.text and not net.looks_like_address(self.join_row.text):
-            return rows + [self.link_row]
         try:
             kind, _, server = net.parse_join(self.join_row.text, self.my_server() or net.DEFAULT_SERVER)
             if kind == "room" and "@" not in self.join_row.text:
@@ -803,8 +654,7 @@ class LaunchView(QWidget):
             return [Item(("btn", "done"), self.guide_done_rect(), "nav")]
         if self.sheet >= 0:
             for k, row in enumerate(self.sections[self.sheet].rows):
-                out.append(Item(("row", row.key), self.sheet_row_rect(k), "nav" if row.activate else
-                                "text" if isinstance(row, TextRow) else "value", row))
+                out.append(Item(("row", row.key), self.sheet_row_rect(k), "nav" if row.activate else "value", row))
             out.append(Item(("btn", "done"), self.sheet_done_rect(), "nav"))
             return out
         for i, (m, _, _) in enumerate(MODES):
@@ -815,7 +665,7 @@ class LaunchView(QWidget):
                 out.append(Item(("row", row.key), r.adjusted(0, 0, -74, 0), "text", row))
                 out.append(Item(("btn", "check"), self.check_rect(), "nav"))
             else:
-                out.append(Item(("row", row.key), r, "text" if isinstance(row, TextRow) else "nav" if row.activate else "value", row))
+                out.append(Item(("row", row.key), r, "text" if isinstance(row, TextRow) else "value", row))
         for i in range(len(self.sections)):
             out.append(Item(("tile", i), self.tile_rect(i), "nav"))
         out.append(Item(("btn", "quit"), self.QUIT, "nav"))
@@ -908,12 +758,6 @@ class LaunchView(QWidget):
         row.step(d)
         if row is self.where_row:
             self.refresh_ready()
-        if row is self.provider_row:
-            self.notes.pop("server_link", None)
-            self.notes.pop("server", None)
-            self.refresh_online()
-            self.refresh_ready()
-            self._save_prefs()
         if self.view == "lobby":
             self.lobby_row_changed(row)
 
@@ -1041,8 +885,6 @@ class LaunchView(QWidget):
             self.play()
 
     def edited(self, row):
-        if row in (self.lobby_url_row, self.pass_row, self.token_row, self.app_row, self.version_row):
-            self.notes.pop("server_link", None)
         if row is self.server_row:
             self.notes.pop("server", None)
         elif row is self.join_row:
@@ -1064,13 +906,6 @@ class LaunchView(QWidget):
                 self.notes["server"] = (str(err), look.RED)
         if row is self.name_row and self.link and self.view == "lobby":
             self.link.send({"t": "me", "name": row.text or "Player"})
-        if row is self.lobby_url_row and row.text:
-            row.text = row.text.rstrip("/")
-        if getattr(row, "secret", False):
-            try:
-                edge.write_secrets({"passphrase": self.pass_row.text.strip(), "token": self.token_row.text.strip()})
-            except OSError as err:
-                self.notes["server_link"] = (f"Couldn't keep it on this computer: {err.strerror or err}", look.STAMP)
         self._save_prefs()
 
     def back(self):
@@ -1267,28 +1102,12 @@ class LaunchView(QWidget):
                 return
             text, start = crash.report(build, options, crash.ended(code), [why, f"Played: {time.time() - started:.0f} s"],
                                        crash.apple_text(ips, build) if ips else None, log)
-            for private, shown in self.private_words():   # the player's name, a room code, servers, the lobby
-                text, start = text.replace(private, shown), start.replace(private, shown)
+            private = {self.name_row.text.strip(), self.join_row.text.strip()} - {"", "Player"}   # the player's name, a room code
+            servers = {self.server_row.text.strip(), *self.servers} - {""}                       # match servers (a log can name one)
+            for word, shown in sorted([(w, "(private)") for w in private] + [(w, "(server)") for w in servers], key=lambda x: -len(x[0])):
+                text, start = text.replace(word, shown), start.replace(word, shown)
             crash.present(self, f"{crash.GAME} stopped unexpectedly.", text, why or crash.ended(code), crash.save(text, self.data), start)
         finish()
-
-    def private_words(self):
-        """What a crash report must not carry, longest first, with what stands in for it: the player's name and room
-        code, every match server and lobby this launcher knows (a game's log can name its server), and, should a
-        game ever print one, the passphrase and token."""
-        words = {w: "(private)" for w in (self.name_row.text.strip(), self.join_row.text.strip(),
-                                          self.pass_row.text.strip(), self.token_row.text.strip()) if w and w != "Player"}
-        places = [self.server_row.text, self.lobby_url_row.text, (self.running or {}).get("address", "")] + list(self.servers)
-        if self.server_addr:
-            places.append(net.show_server(self.server_addr))
-        for t in places:
-            try:
-                host, _ = edgegap.split_address(t)
-            except ValueError:
-                continue
-            if host not in ("localhost", "127.0.0.1"):
-                words.update({t.strip(): "(server)", host: "(server)"})
-        return sorted(words.items(), key=lambda kv: -len(kv[0]))
 
     def check_game(self):
         if self.process and self.process.poll() is None:
@@ -1351,20 +1170,6 @@ class LaunchView(QWidget):
         self.stop_editing()
         self._save_prefs()
         self.leave_lobby()
-        if self.running and self.fixed_time is None and not os.environ.get("GE007_LAUNCHER_AUTO"):
-            where = self.running.get("location") or self.running.get("address", "")
-            ask = QMessageBox(QMessageBox.Icon.Question, "GoldenEye 007",
-                              f"Your Edgegap server ({where}) is still running, and Edgegap bills it while it runs.",
-                              parent=self)
-            ask.setInformativeText("Stop it now? If friends are still playing on it, keep it: it stops itself once "
-                                   "nobody has been on it for ten minutes.")
-            stop = ask.addButton("Stop It", QMessageBox.ButtonRole.AcceptRole)
-            ask.addButton("Keep It Running", QMessageBox.ButtonRole.RejectRole)
-            ask.setDefaultButton(stop)
-            ask.exec()
-            if ask.clickedButton() is stop and not self.stop_running(wait=True):
-                e.ignore()
-                return
         e.accept()
 
     # ------------------------------------------------------------ hosting and joining
@@ -1376,12 +1181,82 @@ class LaunchView(QWidget):
         """Back to the main screen, the problem written under the field it came from."""
         self.leave_lobby()
         self.notes[field] = (text, look.STAMP)
-        row = {"server": self.server_row, "join": self.join_row, "server_link": self.link_row}.get(field)
+        row = {"server": self.server_row, "join": self.join_row}.get(field)
         if row is not None and row in self.dossier_rows():
             self.focus = ("row", row.key)
 
+    # ------------------------------------------------------------ the room list (the Online tile)
+    @staticmethod
+    def room_hash(password):
+        return hashlib.sha256(("room:" + password).encode("utf-8")).hexdigest()[:16]
+
+    def refresh_room_rows(self):
+        self.rname_row.choices = [("", self.room_name or "Your room", "What Find a Game shows; choose to change it")]
+        self.rpass_row.choices = [("", "Password Set" if self.room_pass else "No Password",
+                                   "Friends type it to join; choose to change or clear it" if self.room_pass else
+                                   "Anyone with the code joins; choose to set one")]
+
+    def ask_room_name(self):
+        text, ok = QInputDialog.getText(self, "Room Name", "What Find a Game shows (up to 32 letters; empty: your name's room):",
+                                        QLineEdit.Normal, self.room_name)
+        if ok:
+            self.room_name = "".join(c for c in text if c.isprintable()).strip()[:32]
+            self.refresh_room_rows(); self._save_prefs()
+
+    def ask_room_pass(self):
+        text, ok = QInputDialog.getText(self, "Room Password", "Friends type this to join your room. Leave it empty for none.\n"
+                                        "Only a scrambled form of it is kept, here and at the match server.", QLineEdit.Password, "")
+        if ok:
+            self.room_pass = self.room_hash(text) if text else ""
+            self.refresh_room_rows(); self._save_prefs()
+
+    def find_game(self):
+        """The match server's public rooms of this build and ROM; picking one fills in Join (and asks its password)."""
+        try:
+            server = self.my_server() or net.DEFAULT_SERVER
+        except ValueError:
+            server = None
+        if server is None:
+            QMessageBox.information(self, "Find a Game", "Type your match server's address first (Join or Host, Match Server).")
+            return
+        try:
+            ident = self.identity()
+        except StopIteration:
+            QMessageBox.information(self, "Find a Game", "The game's ROM isn't in place yet.")
+            return
+        rooms = list_rooms(server, ident["build"], ident["rom"])
+        where = net.show_server(server)
+        if rooms is None:
+            QMessageBox.warning(self, "Find a Game", f"{where} didn't send a room list (it may be an older match server).")
+            return
+        if not rooms:
+            QMessageBox.information(self, "Find a Game", f"No public rooms on {where} right now. A host sets Online, Listing to Public; "
+                                    "or join with a code from a friend.")
+            return
+        labels = [f"{r.get('name', '')} · {r.get('players', 0)} of {r.get('max', 4)} players{' · password' if r.get('locked') else ''}"
+                  f" · {r.get('code', '')}" for r in rooms]
+        pick, ok = QInputDialog.getItem(self, "Find a Game", f"Public rooms on {where}:", labels, 0, False)
+        if not ok:
+            return
+        room = rooms[labels.index(pick)]
+        h = None
+        if room.get("locked"):
+            text, ok = QInputDialog.getText(self, "Password", f"{room.get('name', 'That room')} has a password. The host can tell you it.",
+                                            QLineEdit.Password, "")
+            if not ok:
+                return
+            h = self.room_hash(text)
+        self.join_row.text = str(room.get("code", ""))
+        self.join_pass = (self.join_row.text, h) if h else None
+        self.sheet = -1
+        self.choose_mode("join")
+        self.focus = ("btn", "play")
+        self._save_prefs()
+
     def host_game(self):
-        first = {"t": "host", **self.identity()}
+        first = {"t": "host", **self.identity(), "public": self.listing_row.value == "public", "rname": self.room_name}
+        if self.room_pass:
+            first["pass"] = self.room_pass
         if self.where_row.value == "lan":
             try:
                 port, self.stop_server = ge7server.run_in_thread(LAN_PORT, "0.0.0.0", single=True)
@@ -1393,21 +1268,6 @@ class LaunchView(QWidget):
             self.lan_room = True
             self.server_addr = ("127.0.0.1", port)
             self.connect_lobby(first, probe=False, field="where")
-            return
-        kind = self.provider_row.value
-        self.via_lobby = False
-        if kind in ("lobby", "account"):
-            if not self.ready_to_start(kind):
-                return
-            first["code"] = self.prefs.get("room", "")
-            self.lan_text, self.lan_room = "", False
-            starter = self.begin_start(first, "server_link")
-            if kind == "lobby":
-                self.via_lobby = True
-                starter.lobby_host(self.lobby_url_row.text, self.pass_row.text)
-            else:
-                starter.account_host(self.token_row.text, self.app_row.text.strip() or edge.DEFAULT_APP,
-                                     self.version_row.text.strip() or edge.DEFAULT_VERSION)
             return
         try:
             addr = net.parse_server(self.server_row.text)
@@ -1422,19 +1282,6 @@ class LaunchView(QWidget):
         self.connect_lobby(first, probe=True, field="server")
 
     def join_game(self):
-        if self.link_row in self.dossier_rows():                 # the lobby says where (and, with no code typed, which room)
-            typed = ge7server.clean_code(self.join_row.text)
-            if self.join_row.text.strip() and len(typed) != ge7server.CODE_LEN:
-                self.notes["join"] = ("A room code has six letters and digits, like K7Q-M4X. Or leave it empty: "
-                                      "the lobby knows the host's room.", look.STAMP)
-                self.focus = ("row", "join")
-                return
-            if not self.ready_to_start("lobby"):
-                return
-            self.lan_text, self.lan_room, self.via_lobby = "", False, False
-            starter = self.begin_start({"t": "join", "code": typed, **self.identity()}, "server_link")
-            starter.lobby_join(self.lobby_url_row.text, self.pass_row.text)
-            return
         if not self.join_row.text.strip():
             self.focus = ("row", "join")
             self.editing = self.join_row
@@ -1448,74 +1295,10 @@ class LaunchView(QWidget):
         self.lan_text, self.lan_room = "", kind == "lan"
         self.server_addr = addr
         first = {"t": "join", "code": code, **self.identity()}
+        if self.join_pass and self.join_pass[0] == self.join_row.text.strip():   # a password room picked under Find a Game
+            first["pass"] = self.join_pass[1]
         field = "server" if kind == "room" and "@" not in self.join_row.text else "join"
         self.connect_lobby(first, probe=True, field=field)
-
-    def ready_to_start(self, kind):
-        """The lobby's address and passphrase, or the player's token, are there: else say so and open the sheet."""
-        missing = ((not self.lobby_url_row.text.strip() and "the lobby's address")
-                   or (not self.pass_row.text.strip() and "the passphrase")) if kind == "lobby" else \
-            (not self.token_row.text.strip() and "your Edgegap API token")
-        if missing:
-            self.notes["server_link"] = (f"Type {missing} first (Online).", look.STAMP)
-            self.open_online()
-            return False
-        return True
-
-    def begin_start(self, first, field):
-        """The connecting screen while the lobby or Edgegap gets a match server ready; then on to the room."""
-        self.view, self.lobby, self.lobby_note = "connecting", None, ""
-        self.connect_field, self.connect_stage = field, "starting"
-        self.connect_started = self.now()
-        self.focus = ("btn", "cancel")
-        self.notes.pop(field, None)
-        self.server_addr = None
-        self.start_detail = ""
-        starter = self.starter = edge.Starter(self)
-
-        def progress(text):
-            if self.starter is starter:
-                self.start_detail = text
-
-        def ready(info):
-            if self.starter is not starter or self.view != "connecting":
-                return
-            self.starter = None
-            self.server_addr = (info["host"], info["port"])
-            if info["how"] == "account":
-                self.running = {"request_id": info["request_id"], "address": info["address"],
-                                "location": info["location"], "started": int(time.time())}
-                self.refresh_online()
-                self._save_prefs()
-            msg = dict(first)
-            if msg["t"] == "join" and not msg.get("code"):
-                if not info["code"]:
-                    return self.fail(field, "The lobby's server has no room open yet. Ask the host to open one, "
-                                            "or type the room code.")
-                msg["code"] = ge7server.clean_code(info["code"])
-            self.connect_lobby(msg, probe=True, field=field)
-
-        def failed(text):
-            if self.starter is not starter:
-                return
-            self.starter = None
-            self.fail(field, text)
-
-        starter.progress.connect(progress)
-        starter.ready.connect(ready)
-        starter.failed.connect(failed)
-        return starter
-
-    def cancel_start(self):
-        """Cancel getting a server ready. A server already asked for on the player's own account is stopped (it
-        was never used); one the lobby started stays for the group (it stops itself when nobody comes)."""
-        starter, self.starter = self.starter, None
-        if starter is None:
-            return
-        starter.cancel()
-        rid = starter.request_id
-        if rid and self.provider_row.value == "account" and not (self.running and self.running.get("request_id") == rid):
-            edge.stop_in_background(self.token_row.text.strip(), rid)
 
     def connect_lobby(self, first, probe, field):
         self.view, self.lobby, self.lobby_note = "connecting", None, ""
@@ -1550,7 +1333,6 @@ class LaunchView(QWidget):
         self.probe.start()
 
     def leave_lobby(self):
-        self.cancel_start()
         if self.probe is not None and self.view == "connecting":
             try:
                 self.probe.finished.disconnect()
@@ -1590,8 +1372,6 @@ class LaunchView(QWidget):
                 if msg["you"] == 0 and not self.lan_room:
                     self.prefs["room"] = msg["code"]
                     self._save_prefs()
-                    if self.via_lobby:                   # friends using the lobby join with nothing typed
-                        edge.set_lobby_code(self.lobby_url_row.text, self.pass_row.text, msg["code"])
                 if self.link:
                     self.link.send({"t": "me", "char": self.prefs.get("char", -1), "handicap": self.prefs.get("handicap", 5)})
                     if msg["you"] == 0 and isinstance(self.prefs.get("match"), dict):
@@ -1740,7 +1520,6 @@ class LaunchView(QWidget):
         return (self.view, self.mode, self.sheet, self.guide, self.focus, self.hover, self.pressed,
                 self.editing.key if self.editing else None, self.caret_on if self.editing else None, rows,
                 tuple(sorted((k, v[0]) for k, v in self.notes.items())), lobby, lrows, self.lobby_note,
-                json.dumps(self.running, sort_keys=True) if self.running else "",
                 self.now() - self.copied_at < 1.6, self.probe is not None, self.play_enabled, self.no_rom, self.note,
                 self.hero is None, self.logo is None, len(self.photos), self.lan_text, self.lan_room, self.server_addr, self.pad.connected())
 
@@ -1804,7 +1583,7 @@ class LaunchView(QWidget):
             rects = [QRectF(44, 166, 560, 474), self.INVITE] + [self.seat_rect(i) for i in range(4)]
         else:
             rects = [self.DOSSIER.adjusted(0, 0, 8, 12)] + [self.card_rect(i).adjusted(-6, -10, 6, 6) for i in range(3)] \
-                + [self.tile_rect(i).adjusted(-4, -4, 4, 4) for i in range(len(self.sections))]
+                + [self.tile_rect(i).adjusted(-4, -4, 4, 4) for i in range(4)]
         for r in rects + [self.QUIT.adjusted(-5, -5, 5, 5), self.PLAY.adjusted(-5, -5, 5, 5)]:
             region -= QRegion(r.toAlignedRect())
         return region
@@ -1994,10 +1773,6 @@ class LaunchView(QWidget):
                                look.RED if self.hover == ("row", row.key, -1) else look.alpha(ink, 0.7), 6)
                     look.arrow(p, QPointF(c + 30, value_r.center().y()), True,
                                look.RED if self.hover == ("row", row.key, 1) else look.alpha(ink, 0.7), 6)
-        elif row.activate:
-            look.draw_text(p, row.label, look.typed(19, True), ink, value_r)
-            look.arrow(p, QPointF(r.right() - 14, value_r.center().y()), True,
-                       look.RED if hot or focus else look.alpha(ink, 0.7), 6)
         else:
             look.draw_text(p, row.label, look.typed(19, True), ink, value_r)
             if not row.locked:
@@ -2015,14 +1790,10 @@ class LaunchView(QWidget):
 
     def row_note(self, row):
         dim = look.PAPER_DIM
-        if row is self.link_row and "server_link" in self.notes:
-            return self.notes["server_link"]
         if row is self.server_row:
             if "server" in self.notes:
                 return self.notes["server"]
             saved = len(self.server_choices()) > 1
-            if self.address_kind() == "edgegap" and not row.text:
-                return "An Edgegap server's address and :port, as its host was given it.", dim
             if not row.text:
                 if net.DEFAULT_SERVER:
                     return "This build's test server. Or type another." + (" ◀ ▶ your saved ones." if saved else ""), dim
@@ -2032,8 +1803,6 @@ class LaunchView(QWidget):
             if "join" in self.notes:
                 return self.notes["join"]
             if not row.text.strip():
-                if self.link_row in self.dossier_rows():
-                    return "Leave it empty: the lobby knows the host's room", dim
                 return "The host's room code, or their address", dim
             try:
                 kind, code, addr = net.parse_join(row.text, self.my_server() or net.DEFAULT_SERVER)
@@ -2067,11 +1836,9 @@ class LaunchView(QWidget):
         look.panel(p, r, lit=focus, fill=0.66, hot=hot)
         look.draw_text(p, s.title.upper(), look.ui(13, QFont.Weight.Bold, kern=5), look.GOLD,
                        QRectF(r.left() + 20, r.top() + 12, r.width() - 40, 18))
-        head, summary = s.headline(), s.summary()
-        look.draw_text(p, head, look.fitted(head, look.heavy, 23, r.width() - 48, 17), look.QColor("white") if hot or focus else look.TEXT,
+        look.draw_text(p, s.headline(), look.heavy(23), look.QColor("white") if hot or focus else look.TEXT,
                        QRectF(r.left() + 20, r.top() + 32, r.width() - 48, 30), shadow=0.6)
-        look.draw_text(p, summary, look.fitted(summary, look.body, 12.5, r.width() - 34, 10), look.DIM,
-                       QRectF(r.left() + 20, r.top() + 62, r.width() - 34, 16))
+        look.draw_text(p, s.summary(), look.body(12.5), look.DIM, QRectF(r.left() + 20, r.top() + 62, r.width() - 34, 16))
         look.arrow(p, QPointF(r.right() - 20, r.top() + 47), True, look.GOLD_HI if hot or focus else look.GOLD_DIM, 6)
 
     def paint_sheet(self, p, t):
@@ -2090,11 +1857,6 @@ class LaunchView(QWidget):
                 p.fillRect(r.adjusted(-10, 0, 10, 0), look.alpha(look.GOLD, 0.13 if focus else 0.07))
                 p.fillRect(QRectF(r.left() - 10, r.top(), 3, r.height()), look.GOLD)
             look.draw_text(p, row.title.upper(), look.ui(16, QFont.Weight.Bold, kern=3), look.GOLD, QRectF(r.left() + 4, r.top(), 200, r.height()))
-            if isinstance(row, TextRow):
-                self.paint_sheet_text(p, r, row, focus or hot)
-                if k + 1 < len(sec.rows):
-                    p.fillRect(QRectF(r.left(), r.bottom() + 3, r.width(), 1), look.alpha(look.GOLD_DIM, 0.3))
-                continue
             look.draw_text(p, row.label, look.body(19, True), look.QColor("white") if focus or hot else look.TEXT,
                            QRectF(r.left() + 220, r.top() + 4, r.width() - 300, 26), shadow=0.6)
             look.draw_text(p, row.note, look.body(12.5), look.DIM, QRectF(r.left() + 220, r.top() + 30, r.width() - 230, 18))
@@ -2109,27 +1871,6 @@ class LaunchView(QWidget):
                 p.fillRect(QRectF(r.left(), r.bottom() + 3, r.width(), 1), look.alpha(look.GOLD_DIM, 0.3))
         look.button(p, self.sheet_done_rect(), "DONE", "plain", self.is_hot(("btn", "done")), self.pressed == ("btn", "done"),
                     self.is_focus(("btn", "done")))
-
-    def paint_sheet_text(self, p, r, row, lit):
-        """A typed value on a sheet: the text (a secret as dots), a caret while typed into, a dotted line under it."""
-        editing = row is self.editing
-        value_r = QRectF(r.left() + 220, r.top() + 4, r.width() - 236, 26)
-        shown = edge.masked(row.text) if getattr(row, "secret", False) else row.text
-        if shown or editing:
-            text = shown + ("▌" if editing and self.caret_on else "")
-            look.draw_text(p, text, look.fitted(shown + "▌", lambda z: look.body(z, True), 19, value_r.width(), 12),
-                           look.QColor("white") if lit or editing else look.TEXT, value_r, shadow=0.6)
-        else:
-            look.draw_text(p, row.placeholder, look.fitted(row.placeholder, lambda z: look.body(z, italic=True), 17, value_r.width(), 12),
-                           look.alpha(look.DIM, 0.8), value_r)
-        p.setPen(QPen(look.alpha(look.GOLD, 0.85 if editing else 0.4), 1, Qt.PenStyle.SolidLine if editing else Qt.PenStyle.DotLine))
-        p.drawLine(QPointF(value_r.left(), value_r.bottom() + 1), QPointF(value_r.right(), value_r.bottom() + 1))
-        note = row.note
-        if row is self.server_row:
-            note = self.notes.get("server", (self.row_note(row)[0],))[0]
-        elif not editing:
-            note = (note + " · Return to type, " + ("⌘V" if IS_MAC else "Ctrl+V") + " pastes") if not row.text else note
-        look.draw_text(p, note, look.body(12.5), look.DIM, QRectF(value_r.left(), r.top() + 32, value_r.width(), 18))
 
     def paint_guide(self, p):
         p.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 170))
@@ -2181,17 +1922,9 @@ class LaunchView(QWidget):
         p.drawEllipse(c, R, R)
         look.corner_frame(p, QRectF(c.x() - R - 14, c.y() - R - 14, 2 * R + 28, 2 * R + 28), look.GOLD_HI, 22, 2.5)
         dots = "." * (1 + int(t * 2) % 3)
-        stage_now = getattr(self, "connect_stage", "")
-        stage = "STARTING THE SERVER" if stage_now == "starting" and self.mode == "host" else \
-            "FINDING THE SERVER" if stage_now == "starting" else "CHECKING THE SERVER" if stage_now == "checking" \
-            else "OPENING THE ROOM" if self.mode == "host" else "FINDING THE ROOM"
+        stage = "CHECKING THE SERVER" if getattr(self, "connect_stage", "") == "checking" else "OPENING THE ROOM" \
+            if self.mode == "host" else "FINDING THE ROOM"
         look.draw_text(p, stage + dots, look.heavy(30, kern=6), look.GOLD, QRectF(0, 478, W, 40), Qt.AlignmentFlag.AlignHCenter, shadow=0.8)
-        if self.server_addr is None:              # the lobby or Edgegap is still getting it ready
-            detail = (self.start_detail or "Getting a match server ready") + (" · it can take a minute" if stage_now == "starting" else "")
-            look.draw_text(p, detail, look.body(16, italic=True), look.TEXT, QRectF(0, 518, W, 24), Qt.AlignmentFlag.AlignHCenter, shadow=0.6)
-            look.button(p, QRectF(W / 2 - 90, 574, 180, 52), "CANCEL", "plain", self.is_hot(("btn", "cancel")),
-                        self.pressed == ("btn", "cancel"), self.is_focus(("btn", "cancel")))
-            return
         where = "your launcher (local network)" if self.lan_text else net.show_server(self.server_addr)
         look.draw_text(p, f"on {where}", look.body(16, italic=True), look.TEXT, QRectF(0, 518, W, 24), Qt.AlignmentFlag.AlignHCenter, shadow=0.6)
         look.button(p, QRectF(W / 2 - 90, 574, 180, 52), "CANCEL", "plain", self.is_hot(("btn", "cancel")),

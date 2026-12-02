@@ -35,7 +35,7 @@ cp build-pc/netplay-build.txt "$dest/"
 cp -a "$launcher/GoldenEye Launcher" "$launcher/launcher-files" "$dest/"
 chmod 755 "$dest/GoldenEye Launcher"
 mkdir -p "$dest/tools/netplay"
-cp tools_pc/netplay/{ge7server.py,Dockerfile,fly.toml,edgegap.py,edgegap.json,SERVER.md} "$dest/tools/netplay/"
+cp tools_pc/netplay/{ge7server.py,Dockerfile,fly.toml,edgegap.json,SERVER.md} "$dest/tools/netplay/"
 cat > "$dest/READ ME.txt" <<'EOF'
 GoldenEye 007 PC port, network play build (Linux, x86-64)
 

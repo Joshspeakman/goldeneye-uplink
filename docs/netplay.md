@@ -34,17 +34,15 @@ and runs the same version of network play, and shows the round trip.
 
 A room code belongs to one server, so the invite Copy gives names it, `K7Q-M4X @ myserver.fly.dev`, and the Join field takes it whole, whatever the joiner's own Match Server says.
 
-The **Online** tile says where the match server comes from (*Server From*), and shows only what that needs:
+The launcher holds no account, key or token, and nothing ships with an address: someone in the group runs a match
+server (on Fly.io, on Edgegap, or on any computer; [`SERVER.md`](../tools_pc/netplay/SERVER.md)) and everyone types
+its address. An Edgegap server's address always has its port (`<id>.pr.edgegap.net:31504`).
 
-| Server From | What you give it | What happens |
-|---|---|---|
-| Fly.io | the server's address under Match Server | as above; port 2360 unless you type one |
-| Edgegap | a running Edgegap server's address *with its port* (`<id>.pr.edgegap.net:31504`) | as above; Edgegap picks the port, so it is always typed |
-| Edgegap Lobby | the lobby's address and your group's passphrase | Host asks the lobby for a server near you (it starts one, or hands back the one running) and opens the room there; Join asks the lobby where it is and which room, so nothing needs typing |
-| Your Edgegap | your Edgegap API token (and the app and version, `goldeneye-uplink` / `v1` unless you registered others) | Host starts a server on your account near you, waits until it is ready (about a minute), and opens the room; quitting the launcher offers to stop it |
+The **Online** tile: a host's room is **Private** (code only) or **Public** (listed under **Find a Game** for
+everyone on the same server, version and game file), with a **Room Name** and an optional **Password** (kept and sent
+as its hash only). **Find a Game** lists the server's public rooms; picking one fills in the Join field, and a room
+with a password asks for it.
 
-The passphrase and token stay in your own config folder, readable by you alone; nothing ships with an address,
-a lobby or a token. Setting up Edgegap, and the lobby: [`SERVER.md`](../tools_pc/netplay/SERVER.md).
 If a server cannot be reached, runs another version, is full or has no such room, the launcher says so under
 the field the address came from, naming the server it asked.
 
@@ -129,8 +127,8 @@ both platforms share (`netplay-build.txt` beside the game), not the program file
 `tools_pc/netplay/ge7server.py` is the server (Python 3, standard library): `python ge7server.py --port 2360`.
 `fly.toml` and `Dockerfile` beside it deploy it to Fly.io (`flyctl deploy --ha=false`, with a dedicated IPv4,
 port 2360). Every player then types that server under Match Server, or joins with the `CODE @ server` invite.
-On Edgegap: `edgegap.json` (the app version: TCP 2360 named `gameport`), `./scripts/edgegap-deploy` and
-`./scripts/edgegap-stop <request id>`, and the *Edgegap server* workflow on `server-v*` tags; all in `SERVER.md`.
+On Edgegap: `edgegap.json` (the app version: TCP 2360 named `gameport`), with the game-servers repository's steps
+(`SERVER.md`). `tools_pc/netplay/test_rooms.py` checks the room list and passwords.
 
 ## For developers
 

@@ -4,7 +4,14 @@ Python 3 standard library only. One TCP port carries two kinds of connection:
 
 * a launcher's (first bytes ``GE7L\\n``, then one JSON object per line): the
   lobby. A host opens a room and gets a room code; others join it by code; the
-  host sets the match options and starts the match.
+  host sets the match options and starts the match. A host's room is private
+  (its code only) unless it says ``"public": true``: then a launcher's
+  ``{"t": "list", "build", "rom"}`` (its first line) is answered with the public
+  rooms of the same build and ROM that haven't started, ``{"t": "rooms",
+  "rooms": [{"code", "name", "players", "max", "locked"}]}``, and the
+  connection closes. A room may have a password: the host sends its hash
+  (``"pass"``: 16 hex digits of SHA-256 of ``room:`` and the password, never
+  the password), and a joiner the hash of the one it typed.
 * a game's (binary, first byte 1 then ``GE7N``): the match. Each game sends its
   own player's record for a tick; when every player's record for a tick is
   here the server sends the joined frame to all of them. It also compares the
@@ -24,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import math
 import os
@@ -97,6 +105,12 @@ def delay_for(rtt_lists):
 
 def clean_code(text: str) -> str:
     return "".join(c for c in str(text).upper() if c in CODE_ALPHABET)
+
+
+def room_hash(value) -> str:
+    """A room password's hash as sent (16 lowercase hex digits), or "" for none or anything else."""
+    v = str(value or "").strip().lower()
+    return v if len(v) == 16 and all(c in "0123456789abcdef" for c in v) else ""
 
 
 def show_code(code: str) -> str:
@@ -338,6 +352,7 @@ class Room:
         self.match = None
         self.last_result = None
         self.touched = time.monotonic()
+        self.public, self.name, self.password = False, "", ""   # the room list's: listed, its name, its password's hash
 
     def state(self):
         if self.match is None:
@@ -466,6 +481,15 @@ class Server:
                     kind = msg.get("t")
                 except Exception:
                     break
+                if kind == "list" and member is None:      # the room list: answered, then the connection closes
+                    build, rom = str(msg.get("build", ""))[:32], str(msg.get("rom", ""))[:32]
+                    rooms = [{"code": show_code(r.code), "name": r.name, "players": len(r.members), "max": MAX_PLAYERS,
+                              "locked": bool(r.password)}
+                             for r in self.rooms.values() if r.public and r.match is None and r.members
+                             and r.members[0].build == build and r.members[0].rom == rom and len(r.members) < MAX_PLAYERS]
+                    writer.write((json.dumps({"t": "rooms", "rooms": rooms[:50]}) + "\n").encode())
+                    await writer.drain()
+                    break
                 if kind in ("host", "join") and member is None:
                     name = str(msg.get("name") or "Player")[:16]
                     build, rom = str(msg.get("build", ""))[:32], str(msg.get("rom", ""))[:32]
@@ -475,6 +499,9 @@ class Server:
                             new.send({"t": "error", "msg": "The server is full. Try again later."})
                             break
                         room = Room(self, self.new_code(msg.get("code", "")))
+                        room.public = msg.get("public") is True
+                        room.name = "".join(c for c in str(msg.get("rname") or "") if c.isprintable())[:32].strip() or f"{name}'s room"
+                        room.password = room_hash(msg.get("pass"))
                         self.rooms[room.code] = room
                         log(f"room {room.code}: opened by {name}")
                     else:
@@ -493,6 +520,8 @@ class Server:
                             problem = "Your game is a different version from the host's."
                         elif room.members[0].rom != rom:
                             problem = "Your game file (ROM) is different from the host's."
+                        elif room.password and not hmac.compare_digest(room_hash(msg.get("pass")), room.password):
+                            problem = "That room has a password, and that isn't it." if msg.get("pass") else "That room has a password: type it to join."
                         if problem:
                             new.send({"t": "error", "msg": problem})
                             room = None

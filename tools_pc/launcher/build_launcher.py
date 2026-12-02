@@ -59,7 +59,7 @@ def main():
     dist = work / "dist"
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
                     "--name", NAME, "--icon", str(icon), "--contents-directory", "launcher-files",
-                    "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server", "--hidden-import", "edgegap",
+                    "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server",
                     "--add-data", f"{HERE / 'fonts'}{os.pathsep}fonts",
                     "--exclude-module", "tkinter", "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
                     "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work),
@@ -100,7 +100,7 @@ def build_mac(out: Path, work: Path, image: Path | None):
     dist = work / "dist"
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--onedir",
                     "--name", NAME, "--icon", str(icns), "--osx-bundle-identifier", "io.github.joshspeakman.ge007launcher",
-                    "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server", "--hidden-import", "edgegap",
+                    "--paths", str(HERE.parent / "netplay"), "--hidden-import", "ge7server",
                     "--add-data", f"{HERE / 'fonts'}{os.pathsep}fonts",
                     "--exclude-module", "tkinter", "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
                     "--distpath", str(dist), "--workpath", str(work / "build"), "--specpath", str(work),
