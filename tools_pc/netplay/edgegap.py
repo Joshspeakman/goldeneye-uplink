@@ -19,7 +19,7 @@ From a terminal:
       Edgegap's private container registry.
 
 Settings: EDGEGAP_API_TOKEN, EDGEGAP_APP and EDGEGAP_VERSION (instead of the config's), EDGEGAP_API_URL
-(another API base, for tests).
+(another API base, for tests), EDGEGAP_PUBLIC_IP (this machine's address without asking online, for tests).
 """
 from __future__ import annotations
 
@@ -116,7 +116,10 @@ def is_public_ip(text: str) -> bool:
 
 
 def public_ip(timeout: float = 8.0) -> str:
-    """This machine's public address, as the internet sees it."""
+    """This machine's public address, as the internet sees it (EDGEGAP_PUBLIC_IP instead, for tests)."""
+    fixed = os.environ.get("EDGEGAP_PUBLIC_IP", "").strip()
+    if fixed:
+        return fixed
     last = ""
     for url in IP_SOURCES:
         try:
