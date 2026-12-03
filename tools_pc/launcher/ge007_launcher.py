@@ -79,7 +79,7 @@ MAX_SAVED_SERVERS = 8
 
 # the key art's parts each card and photo shows: centre (fractions), width (fraction of the art)
 CARD_ART = {"solo": ((0.505, 0.30), 0.30), "host": ((0.13, 0.58), 0.27), "join": ((0.76, 0.56), 0.24)}
-PHOTO_ART = {"solo": ((0.50, 0.27), 0.22), "host": ((0.21, 0.24), 0.17), "join": ((0.345, 0.76), 0.15)}
+PHOTO_ART = {"solo": ((0.50, 0.27), 0.22), "host": ((0.21, 0.24), 0.17), "join": ((0.34, 0.705), 0.17)}
 MODES = [("solo", "SINGLE PLAYER", "Missions · split screen"),
          ("host", "HOST A GAME", "Open a room"),
          ("join", "JOIN A GAME", "Code or address")]
