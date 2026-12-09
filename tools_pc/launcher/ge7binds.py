@@ -44,6 +44,7 @@ KEY_DEFAULTS = {"Forward": "W,Up", "Back": "S,Down", "StrafeLeft": "A", "StrafeR
 PAD_DEFAULTS = {"Fire": "righttrigger", "Aim": "lefttrigger,leftshoulder", "Use": "a", "Reload": "x",
                 "Crouch": "leftstick,rightstick", "NextWeapon": "y", "PrevWeapon": "none", "Gadget": "b", "Start": "start"}
 CUSTOM = 3                      # [Input] PadPreset: the per-action [Input.Pad] entries
+BINDINGS_VERSION = 3            # [Input] BindingsVersion: the keys are in the game's current form (bindsVersion)
 SLOTS = 2                       # INPUT_BIND_SLOTS
 RESERVED = {"F10", "F12", "Escape"}   # the options menu, screenshots; Escape cancels here and opens the menu in the game
 
@@ -126,6 +127,8 @@ def key_token(native_scan: int, native_virtual: int, qt_key: int = 0, native_mod
         else:
             code = MAC.get(native_virtual)
     elif platform == "win32":
+        if native_scan & 0xFF00 == 0xE000:              # Qt 6 marks an extended key 0xE0xx (Right Ctrl 0xE01D)
+            native_scan = 0x100 | (native_scan & 0xFF)
         code = WINDOWS.get(native_scan)
     else:
         code = LINUX.get(native_scan)
@@ -187,6 +190,9 @@ class Bindings:
         custom = self.preset == CUSTOM
         self.pads = {k: split(ini.get("Input.Pad", k, PAD_DEFAULTS[k]) if custom and self._has(ini, "Input.Pad", k)
                               else PAD_DEFAULTS[k], True) for k in PAD_DEFAULTS}
+        # no key entries and no BindingsVersion: the game hasn't written its keys yet (a new install)
+        self.fresh = (not any(self._has(ini, "Input.Bind", k) for k in KEY_DEFAULTS)
+                      and not self._has(ini, "Input", "BindingsVersion"))
         self.keys_changed, self.pads_changed = set(), set()
 
     @staticmethod
@@ -238,7 +244,14 @@ class Bindings:
         return self.preset == CUSTOM or bool(self.pads_changed)
 
     def write(self, ini):
-        """Into the ini: only the actions changed here; a controller change also sets PadPreset to Custom."""
+        """Into the ini: only the actions changed here; a controller change also sets PadPreset to Custom.
+        Into a new install's ini every key goes in, marked BindingsVersion 3: without that mark the game's
+        first start takes the keys for an old ini and adds the mouse buttons back to Fire and Aim
+        (inputMigrateBinds, port/src/input.c)."""
+        if self.fresh and self.keys_changed:
+            self.keys_changed = set(KEY_DEFAULTS)
+            ini.set("Input", "BindingsVersion", BINDINGS_VERSION)
+            self.fresh = False
         for k in sorted(self.keys_changed):
             ini.set("Input.Bind", k, join(self.keys[k], False))
         if self.pads_changed:
