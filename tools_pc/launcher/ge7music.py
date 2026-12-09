@@ -177,7 +177,9 @@ class Recorder:
 
     def _run(self):
         try:
-            for start in (1200, 3600, 9000):               # controller reads before Start: later if the level wasn't ready
+            # Start is pressed this many seconds after the game starts (GE_INPUTSCRIPT_MS: wall time, so the display's
+            # frame rate doesn't move it); later again if the level wasn't playable yet (it is at about 20 s on an M1)
+            for start in (30, 60, 120):
                 if self._stop:
                     raise _Stopped()
                 pcm = self._record(start)
@@ -191,7 +193,7 @@ class Recorder:
         except Exception as err:          # noqa: BLE001 (a recording that fails only means no music)
             self.why, self.state = str(err), "failed"
 
-    def _record(self, start_read: int) -> bytes | None:
+    def _record(self, start_s: int) -> bytes | None:
         dump, trace = self.root / "audiodump.raw", self.root / "audiotrace.log"
         keep = {}
         for name in ("ge007.log", "ge007.prev.log", "ge007.crash.log"):     # the player's logs, put back afterwards
@@ -199,8 +201,8 @@ class Recorder:
             keep[name] = f.read_bytes() if f.exists() else None
         env = {k: v for k, v in os.environ.items() if not k.startswith("GE_")}
         env.update(SDL_AUDIODRIVER="dummy", SDL_MAC_BACKGROUND_APP="1", GE_HIDDEN="1", GE_AUDIODUMP="1",
-                   GE_AUDIOTRACE="1", GE_INPUTSCRIPT=f"{start_read}:START",
-                   GE_QUITFRAME="30000")   # it ends itself even if the launcher is gone (over 2 minutes at 240 fps)
+                   GE_AUDIOTRACE="1", GE_INPUTSCRIPT_MS="1", GE_INPUTSCRIPT=f"{start_s * 1000}:START",
+                   GE_QUITFRAME="60000")   # it ends itself even if the launcher is gone (over 4 minutes at 240 fps)
         for f in (dump, trace):
             f.unlink(missing_ok=True)
         flags = 0x08000000 if sys.platform == "win32" else 0                 # CREATE_NO_WINDOW
@@ -216,11 +218,11 @@ class Recorder:
                     raise _Stopped()
                 if on is None:
                     on = _watch_opened(trace)
-                    if on is None and time.monotonic() - began > 60:
+                    if on is None and time.monotonic() - began > start_s + 25:
                         break                                                    # never opened: try a later press
                 elif dump.exists() and dump.stat().st_size >= on + int((SETTLE + CAPTURE) * RATE) * FRAME:
                     break
-                if time.monotonic() - began > 240:
+                if time.monotonic() - began > start_s + 120:
                     break
             _end(self.process)
             on = _watch_opened(trace) if on is None else on
