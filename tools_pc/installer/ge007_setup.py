@@ -9,7 +9,10 @@ The game file is never part of this installer. Put your GoldenEye 007 (US) .z64 
 is picked up by itself, or browse to it; .v64 and .n64 dumps of the same cartridge are converted.
 
     GoldenEye-007-Netplay-Setup.exe [--dir <folder>] [--rom <file>] [--silent]
-                                    [--no-shortcuts] [--no-launch]
+                                    [--no-shortcuts] [--no-launch] [--wait-pid <id>]
+
+--wait-pid: the launcher's Update starts the installer this way and quits; the installer waits (up to a
+minute) for that process to end before it replaces the files.
 
 Built by build_setup.py, which packs the program files as payload.zip beside this script.
 """
@@ -81,6 +84,19 @@ def find_rom(folder: Path):
         if read_rom(p)[0] is not None:
             return p
     return None
+
+
+def wait_for(pid: int, seconds: float = 60.0) -> None:
+    """Wait for a process (the launcher that started this update) to end."""
+    if sys.platform != "win32" or pid <= 0:
+        return
+    import ctypes
+    SYNCHRONIZE = 0x00100000
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(SYNCHRONIZE, False, pid)
+    if handle:
+        k32.WaitForSingleObject(handle, int(seconds * 1000))
+        k32.CloseHandle(handle)
 
 
 def running(target: Path) -> bool:
@@ -268,7 +284,9 @@ def main():
     ap.add_argument("--silent", action="store_true", help="install without a window; exit code 0 = installed")
     ap.add_argument("--no-shortcuts", action="store_true")
     ap.add_argument("--no-launch", action="store_true")
+    ap.add_argument("--wait-pid", type=int, default=0, help="wait for this process (the launcher) to end first")
     args = ap.parse_args()
+    wait_for(args.wait_pid)
     if not args.silent:
         window(args)
         return 0

@@ -13,6 +13,7 @@ server's four files are added from this repo as tools\\netplay\\ (the launcher's
 from __future__ import annotations
 
 import argparse
+import os
 import hashlib
 import shutil
 import subprocess
@@ -46,6 +47,8 @@ def main():
     ap.add_argument("--from", dest="source", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--work", default=None)
+    ap.add_argument("--release", default=os.environ.get("UPLINK_RELEASE", ""),
+                    help="the release tag (uplink-YYYY-MM-DD), written as release.txt: the launcher's Update compares it")
     args = ap.parse_args()
     source, out = Path(args.source).resolve(), Path(args.out).resolve()
     work = Path(args.work).resolve() if args.work else out / "setup-build"
@@ -63,6 +66,11 @@ def main():
                 if f.is_file() and f.suffix.lower() not in NEVER[:4]:
                     z.write(f, f.relative_to(source).as_posix())
                     count += 1
+        if args.release:                     # which release this is (the launcher's Update, ge7update.py)
+            z.writestr("release.txt", args.release.strip() + "\n")
+            count += 1
+        else:
+            print("note: no --release given: the launcher will offer every release as an update")
         for name in SERVER:                  # a match server of your own: the launcher's Files, Your Own Server
             z.write(HERE.parent / "netplay" / name, f"tools/netplay/{name}")
             count += 1

@@ -102,6 +102,24 @@ ends and the launcher says why.
 The games compare a checksum of the match every half second. If they ever differ the log says `DESYNC`, and the
 room says so after the match: that means the builds or game files are not the same, or there is a bug.
 
+## The launcher's own settings
+
+- **Controls › Keys and Buttons** rebinds any action: two keys or mouse buttons and two controller buttons
+  each. Choose a box and press the key or button for it; Delete clears a box, Esc (or the controller's Back)
+  cancels. A key already used by another action moves to the new one. They are the game's own bindings
+  (`[Input.Bind]` and `[Input.Pad]` in `data/ge007.ini`, the same ones F10 edits), saved when you press Play.
+  Keys are stored as physical key positions, so they stay put on any keyboard layout. Changing a controller
+  button switches the controller to the game's *Custom* buttons, starting from the ones you had.
+- **Files › Updates** asks GitHub for this project's latest release, only when you choose it. A newer one is
+  downloaded, checked against the release's SHA-256, and installed over this copy; `data/` (your game file,
+  settings, saves, logs) and `art/` are never touched, and the launcher starts again. On Windows the installer
+  does the copying, after the launcher has closed. Packages carry `release.txt`, the release they came from.
+- **Music:** the game's watch music, recorded once from your own game (the launcher runs it hidden and silent
+  for about a minute, the first time the game folder has the game's prepared files) and kept as
+  `data/launcher-music.wav`. The **Music** switch at the bottom left (or M) turns it off, and that is
+  remembered. While the game runs the launcher closes its audio device and SDL's audio, so it holds no audio
+  device and runs no audio code of its own.
+
 ## Setting up another PC
 
 `GoldenEye-007-Netplay-Setup.exe` (built by `tools_pc/installer/build_setup.py` from a working install) is one
@@ -133,4 +151,4 @@ On Edgegap: `edgegap.json` (the app version: TCP 2360 named `gameport`), with th
 ## For developers
 
 `tools_pc/netplay/nettest.py` runs the lobby, the server and 2-4 copies of the game on one PC and compares
-their state traces. Design notes and measurements: findings `FORK-N1`.
+their state traces; `crosstest.py` does the same between two machines.

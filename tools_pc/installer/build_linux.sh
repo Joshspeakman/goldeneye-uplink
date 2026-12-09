@@ -32,6 +32,9 @@ dest="$stage/$name"
 cp -a dist/goldeneye-pc-port-netplay-linux-x86_64 "$dest"
 rm -rf dist/goldeneye-pc-port-netplay-linux-x86_64 dist/goldeneye-pc-port-netplay-linux-x86_64.tar.gz*
 cp build-pc/netplay-build.txt "$dest/"
+# which release this is: the launcher's Update compares it with the latest (UPLINK_RELEASE=uplink-YYYY-MM-DD)
+if [ -n "${UPLINK_RELEASE:-}" ]; then printf '%s\n' "$UPLINK_RELEASE" > "$dest/release.txt"
+else echo "note: UPLINK_RELEASE not set: the launcher will offer every release as an update" >&2; fi
 cp -a "$launcher/GoldenEye Launcher" "$launcher/launcher-files" "$dest/"
 chmod 755 "$dest/GoldenEye Launcher"
 mkdir -p "$dest/tools/netplay"

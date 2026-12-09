@@ -176,5 +176,34 @@ class Pad:
         self.prev = down
         return out
 
+    SOURCES = {"a": A, "b": B, "x": X, "y": Y, "leftshoulder": 9, "rightshoulder": 10, "leftstick": 7,
+               "rightstick": 8, "start": START, "dpup": UP, "dpdown": DOWN, "dpleft": LEFT, "dpright": RIGHT}
+
+    def held_sources(self) -> tuple[set, bool]:
+        """Keys and Buttons: the game's names of the buttons held on any controller (triggers past a quarter, as
+        the game reads them), and whether Back (View) is held."""
+        if not self.active:
+            return set(), False
+        s = self.sdl
+        s.SDL_GameControllerUpdate()
+        held, view = set(), False
+        for ptr in self.pads.values():
+            for name, b in self.SOURCES.items():
+                if s.SDL_GameControllerGetButton(ptr, b):
+                    held.add(name)
+            for name, axis in (("lefttrigger", 4), ("righttrigger", 5)):
+                if s.SDL_GameControllerGetAxis(ptr, axis) > 25 * 327:
+                    held.add(name)
+            view = view or bool(s.SDL_GameControllerGetButton(ptr, BACK))
+        return held, view
+
+    def block_held(self):
+        """Whatever is held now is ignored until it is released (a press that was a binding doesn't navigate)."""
+        held, view = self.held_sources()
+        words = {"a": "accept", "b": "back", "start": "play", "dpup": "up", "dpdown": "down", "dpleft": "left",
+                 "dpright": "right"}
+        self.blocked |= {words[h] for h in held if h in words} | ({"view"} if view else set())
+        self.prev = set()
+
     def connected(self) -> bool:
         return bool(self.pads)

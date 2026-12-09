@@ -42,6 +42,9 @@ bash "$repo/scripts/package-macos.sh" "$build" "$stage" netplay > "$stage/packag
 dest="$stage/GoldenEye 007 Netplay"
 mv "$stage/goldeneye-pc-port-netplay-macos-arm64" "$dest"
 cp "$build/netplay-build.txt" "$dest/"
+# which release this is: the launcher's Update compares it with the latest (UPLINK_RELEASE=uplink-YYYY-MM-DD)
+if [ -n "${UPLINK_RELEASE:-}" ]; then printf '%s\n' "$UPLINK_RELEASE" > "$dest/release.txt"
+else echo "note: UPLINK_RELEASE not set: the launcher will offer every release as an update" >&2; fi
 ditto "$launcher" "$dest/GoldenEye Launcher.app"
 # a match server of your own (the launcher's Files, Your Own Server opens SERVER.md)
 mkdir -p "$dest/tools/netplay"

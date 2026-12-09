@@ -33,6 +33,8 @@ For tests (every installed-launcher check drives these):
   GE007_LAUNCHER_NO_ART_FETCH  never download the artwork
   GE007_LAUNCHER_SCALE         draw the window at this size (0.5-1; normally it fits itself to small screens)
   GE007_LAUNCHER_SERVER        the match server for this run (as typed in the Server field)
+  GE007_UPDATE_FEED            read the latest release from this address instead of GitHub's (ge7update.py)
+  GE007_LAUNCHER_NO_MUSIC      never record or play the music
 """
 from __future__ import annotations
 
@@ -62,12 +64,15 @@ if str(HERE) not in sys.path:
 import ge7server  # noqa: E402
 import ge7look as look  # noqa: E402
 import ge7net as net  # noqa: E402
-from ge7data import (AIMS, ASPECTS, CHARACTERS, CONTROLS, DIFFICULTIES, HANDICAPS, LENGTHS, MISSION_PLACE, MISSIONS,  # noqa: E402
+from ge7data import (AIMS, ASPECTS, CHARACTERS, DIFFICULTIES, HANDICAPS, LENGTHS, MISSION_PLACE, MISSIONS,  # noqa: E402
                      SCENARIOS, STAGES, US_ROM_SHA1, WEAPONS, Ini, Row, Section, TextRow, build_identity, nearest,
                      sha16)
 from ge7pad import Pad  # noqa: E402
 import ge7photos  # noqa: E402
 import ge7crash as crash  # noqa: E402  (the crash log)
+import ge7binds as binds  # noqa: E402  (Keys and Buttons)
+import ge7music as music  # noqa: E402  (the watch music, recorded from the player's own game)
+import ge7update as upd  # noqa: E402  (Updates)
 
 IS_WIN, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
 GAME_EXE = "ge007.x86_64.exe" if IS_WIN else ("ge007.aarch64" if IS_MAC else "ge007.x86_64")
@@ -132,7 +137,13 @@ class LaunchView(QWidget):
         self.editing = None
         self.caret_on = True
         self.sheet = -1                      # the settings section open over the window, or -1
-        self.guide = False                   # the controls table open over the window
+        self.guide = False                   # Keys and Buttons open over the window
+        self.capture = None                  # Keys and Buttons waiting for a key or button: ("k"|"p", row, slot)
+        self.capture_armed = False           # (controller) every button was let go since the wait began
+        self.binds_note = ""                 # Keys and Buttons' line under the table
+        self.swallow_release = False
+        self.update_state, self.update_info, self.update_note = "idle", None, ""   # Updates (ge7update.py)
+        self.update_done = 0.0
         self.view = "main"                   # main | connecting | lobby
         self.link = None
         self.probe = None
@@ -192,6 +203,8 @@ class LaunchView(QWidget):
         self.rpass_row = Row("rpass", "Password", [("", "", "")], activate=self.ask_room_pass)
         self.find_row = Row("find", "Find a Game", [("", "Look", "Public rooms on your match server: pick one to join")], activate=self.find_game)
         self.refresh_room_rows()
+        self.update_row = Row("update", "Updates", [("", "", "")], activate=self.update_launcher)
+        self.refresh_update_row()
         self._build_settings()
 
         self.dpr = 2.0
@@ -215,6 +228,14 @@ class LaunchView(QWidget):
         self.frame.timeout.connect(self._tick)
         self.pad = Pad(root)
         self.focus = ("card", self.mode)
+        # the watch music (ge7music.py): played through the game's SDL; recorded once from the player's own game
+        no_music = bool(os.environ.get("GE007_LAUNCHER_NO_MUSIC")) or fixed_time is not None
+        self.music = music.Music(None if no_music else self.pad.sdl, self.data / music.FILE)
+        self.recorder = music.Recorder(root, self.exe)
+        self.music_on = bool(self.prefs.get("music", True))
+        self.music_ready = self.music.available()
+        if not no_music:
+            self.music_state_changed()
 
     # ------------------------------------------------------------ the clock
     def now(self) -> float:
@@ -246,8 +267,20 @@ class LaunchView(QWidget):
             self.title_small.set_logo(self.logo)
             self.setWindowIcon(self._icon())
         # the controller acts only on the window in front (polled always, so state stays current)
-        for word in self.pad.poll(self.isActiveWindow() and self.isVisible()):
-            self.pad_word(word)
+        if self.capture is not None and self.capture[0] == "p":
+            self.capture_pad()
+        else:
+            for word in self.pad.poll(self.isActiveWindow() and self.isVisible()):
+                self.pad_word(word)
+        self.music.feed()
+        if self.recorder.state in ("done", "failed"):        # the music was recorded (or couldn't be): play it
+            self.recorder.state = "finished" if self.recorder.state == "done" else "gave up"
+            self.music_ready = self.music.available()
+            self.music_state_changed()
+        if self.update_state in ("found", "none", "failed", "downloaded"):
+            self.update_arrived()
+        elif self.update_state == "downloading":
+            self.refresh_update_row()
         self.caret_on = int(self.now() * 1.9) % 2 == 0
         region = self.dirty()
         if self.scale != 1.0 and not region.isEmpty():
@@ -341,7 +374,8 @@ class LaunchView(QWidget):
         self.scheme_row = Row("scheme", "Controls", [(0, "Modern", "Two sticks, or keyboard and mouse"),
                                                      (1, "Original", "The N64's own control styles (network games use Modern)")],
                               1 if ini.get_int("Input", "ControlScheme", 0) else 0)
-        guide = Row("guide_keys", "Keys and Buttons", [("", "Show", "Every default control; F10 in the game rebinds them")],
+        self.binds = binds.Bindings(ini)
+        guide = Row("guide_keys", "Keys and Buttons", [("", "Change", "Rebind any action: keys, mouse buttons, controller buttons")],
                     activate=self.open_guide)
         controls = Section("Controls", [self.invpad_row, self.invmouse_row, self.msens_row, self.psens_row, self.crouch_row,
                                         self.scheme_row, guide],
@@ -361,9 +395,11 @@ class LaunchView(QWidget):
                                       activate=self.open_server_guide),
                                   # the crash log (ge7crash.py): on unless turned off; choosing it shows its wording in full
                                   Row("crashlog", "Crash Log", [(1, crash.TOGGLE, crash.NOTE), (0, "Off", "No log is kept or shown")],
-                                      0 if self.prefs.get("crashLog", True) else 1, activate=self.ask_crash_log)],
-                        headline=lambda: "Folder · Log",
-                        summary=lambda: "Folder, last log, your own server")
+                                      0 if self.prefs.get("crashLog", True) else 1, activate=self.ask_crash_log),
+                                  self.update_row],
+                        headline=lambda: "Update Ready" if self.update_state == "available" else "Folder · Log",
+                        summary=lambda: ("A new version: open Files" if self.update_state == "available"
+                                         else "Folder, last log, updates"))
         online = Section("Online", [self.listing_row, self.rname_row, self.rpass_row, self.find_row],
                          headline=lambda: self.listing_row.label + (" · Password" if self.room_pass else ""),
                          summary=lambda: (self.room_name or "Your room") + " · Find a Game")
@@ -394,6 +430,7 @@ class LaunchView(QWidget):
                                   (self.fps_row, "Video", "DisplayFPS")):
             if changed(row):
                 ini.set(section, key, row.value)
+        self.binds.write(ini)
         ini.save()
         self._as_read = {id(r): r.index for sec in self.sections for r in sec.rows}
 
@@ -612,10 +649,22 @@ class LaunchView(QWidget):
         s = self.sheet_rect()
         return QRectF(s.center().x() - 90, s.bottom() - 66, 180, 46)
 
-    GUIDE = QRectF((W - 800) / 2, 34, 800, 676)
+    GUIDE = QRectF((W - 920) / 2, 14, 920, 694)
+    GUIDE_COLS = (34, 244, 400, 576, 732)        # action, two keyboard and mouse boxes, two controller boxes
+    BIND_W, BIND_ROW, BIND_TOP = 148, 28, 108
 
     def guide_done_rect(self):
-        return QRectF(W / 2 - 90, self.GUIDE.bottom() - 66, 180, 46)
+        return QRectF(W / 2 + 10, self.GUIDE.bottom() - 58, 180, 42)
+
+    def guide_defaults_rect(self):
+        return QRectF(W / 2 - 190, self.GUIDE.bottom() - 58, 180, 42)
+
+    def bind_rect(self, col, i, slot):
+        g = self.GUIDE
+        x = self.GUIDE_COLS[(1 if col == "k" else 3) + slot]
+        return QRectF(g.left() + x, g.top() + self.BIND_TOP + i * self.BIND_ROW + 2, self.BIND_W, self.BIND_ROW - 4)
+
+    MUSIC = QRectF(44, 716, 126, 30)
 
     def lobby_row_rect(self, k):
         n = len(self.lobby_rows())
@@ -649,9 +698,18 @@ class LaunchView(QWidget):
             out.append(Item(("btn", "copy"), self.copy_rect(), "nav"))
             out.append(Item(("btn", "leave"), self.QUIT, "nav"))
             out.append(Item(("btn", "play"), self.PLAY, "nav"))
+            if self.music_shown():
+                out.append(Item(("btn", "music"), self.MUSIC, "nav"))
             return out
         if self.guide:
-            return [Item(("btn", "done"), self.guide_done_rect(), "nav")]
+            for i, (_, k, pd) in enumerate(binds.ACTIONS):
+                for col, key in (("k", k), ("p", pd)):
+                    if key:
+                        for slot in range(binds.SLOTS):
+                            out.append(Item(("bind", f"{col}{i}.{slot}"), self.bind_rect(col, i, slot), "nav"))
+            out.append(Item(("btn", "defaults"), self.guide_defaults_rect(), "nav"))
+            out.append(Item(("btn", "done"), self.guide_done_rect(), "nav"))
+            return out
         if self.sheet >= 0:
             for k, row in enumerate(self.sections[self.sheet].rows):
                 out.append(Item(("row", row.key), self.sheet_row_rect(k), "nav" if row.activate else "value", row))
@@ -670,6 +728,8 @@ class LaunchView(QWidget):
             out.append(Item(("tile", i), self.tile_rect(i), "nav"))
         out.append(Item(("btn", "quit"), self.QUIT, "nav"))
         out.append(Item(("btn", "play"), self.PLAY, "nav"))
+        if self.music_shown():
+            out.append(Item(("btn", "music"), self.MUSIC, "nav"))
         return out
 
     def item(self, id):
@@ -708,9 +768,23 @@ class LaunchView(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor if h else Qt.CursorShape.ArrowCursor)
 
     def mousePressEvent(self, e):
+        if self.capture is not None:                 # Keys and Buttons: this click is the binding (or cancels a controller wait)
+            self.swallow_release = True
+            if self.capture[0] == "k":
+                b = {Qt.MouseButton.LeftButton: 1, Qt.MouseButton.MiddleButton: 2, Qt.MouseButton.RightButton: 3,
+                     Qt.MouseButton.BackButton: 4, Qt.MouseButton.ForwardButton: 5}.get(e.button())
+                if b:
+                    self.finish_capture(binds.mouse_token(b))
+                    return
+            self.cancel_capture()
+            return
         self.pressed = self.hit(self.pos(e))
 
     def mouseReleaseEvent(self, e):
+        if self.swallow_release:
+            self.swallow_release = False
+            self.pressed = None
+            return
         h, p = self.hit(self.pos(e)), self.pressed
         self.pressed = None
         if h is None or h != p:
@@ -740,7 +814,10 @@ class LaunchView(QWidget):
             self.focus = ("row", self.sections[what].rows[0].key)
         elif kind == "btn":
             {"play": self.play, "quit": self.close, "leave": self.back, "cancel": self.back, "done": self.back,
-             "check": self.check_server, "copy": self.copy_invite}[what]()
+             "check": self.check_server, "copy": self.copy_invite, "music": self.toggle_music,
+             "defaults": self.binds_defaults}[what]()
+        elif kind == "bind":
+            self.begin_capture(what)
         elif kind == "row":
             it = self.item(target)
             if it is None:
@@ -800,6 +877,13 @@ class LaunchView(QWidget):
     def keyPressEvent(self, e):
         key = e.key()
         K = Qt.Key
+        if self.capture is not None:
+            self.capture_key(e)
+            return
+        if self.editing is None and key == K.Key_M and not e.isAutoRepeat() and self.music_shown() \
+                and not (e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier)):
+            self.toggle_music()
+            return
         if self.editing is not None:
             row = self.editing
             if key in (K.Key_Return, K.Key_Enter, K.Key_Escape, K.Key_Tab, K.Key_Up, K.Key_Down):
@@ -858,6 +942,10 @@ class LaunchView(QWidget):
             super().keyPressEvent(e)
 
     def pad_word(self, word):
+        if self.capture is not None:                 # waiting for a key: B (or Back) cancels
+            if word in ("back", "quit"):
+                self.cancel_capture()
+            return
         if word == "quit":
             if self.view == "lobby":
                 self.leave_lobby()
@@ -910,6 +998,9 @@ class LaunchView(QWidget):
 
     def back(self):
         self.stop_editing()
+        if self.capture is not None:
+            self.cancel_capture()
+            return
         if self.guide:
             self.guide = False
             self.focus = ("row", "guide_keys") if self.sheet >= 0 else ("tile", 1)
@@ -930,7 +1021,237 @@ class LaunchView(QWidget):
 
     def open_guide(self):
         self.guide = True
-        self.focus = ("btn", "done")
+        self.capture = None
+        self.binds_note = ""
+        self.focus = ("bind", "k0.0")
+
+    # ------------------------------------------------------------ Keys and Buttons (ge7binds.py)
+    def capture_target(self, what=None):
+        col, rest = (what or "")[0], (what or "")[1:]
+        i, slot = rest.split(".")
+        return col, int(i), int(slot)
+
+    def begin_capture(self, what):
+        col, i, slot = self.capture_target(what)
+        self.capture = (col, i, slot)
+        self.capture_armed = False
+        label = binds.ACTIONS[i][0]
+        if col == "k":
+            self.binds_note = f"Press a key or mouse button for {label}. Esc cancels, Delete or Backspace clears the box."
+        else:
+            self.binds_note = (f"Press a controller button for {label}. Back (View) cancels; Delete or Backspace clears the box."
+                               if self.pad.connected() else
+                               "Connect a controller, then press its button. Esc cancels; Delete or Backspace clears the box.")
+        self.update()
+
+    def cancel_capture(self):
+        self.capture = None
+        self.binds_note = ""
+        self.update()
+
+    def finish_capture(self, token):
+        col, i, slot = self.capture
+        self.capture = None
+        _, kkey, pkey = binds.ACTIONS[i]
+        if col == "k":
+            note = self.binds.set_key(kkey, slot, token)
+        else:
+            was = self.binds.preset
+            note = self.binds.set_pad(pkey, slot, token)
+            if was not in (0, binds.CUSTOM) and not note:
+                note = "Your controller is on Custom buttons now (its sticks work as in the 1.1 layout)."
+        self.binds_note = note or ("Cleared." if token is None else "Saved when you press Play.")
+        self.update()
+
+    def capture_key(self, e):
+        K = Qt.Key
+        if e.isAutoRepeat():
+            return
+        if e.key() == K.Key_Escape:
+            self.cancel_capture()
+            return
+        if e.key() in (K.Key_Delete, K.Key_Backspace):
+            self.finish_capture(None)
+            return
+        if self.capture[0] != "k":
+            return
+        token = binds.key_token(e.nativeScanCode(), e.nativeVirtualKey(), int(e.key()), e.nativeModifiers())
+        if token is None:
+            self.binds_note = "The game can't read that key. Try another one."
+        elif token in binds.RESERVED:
+            self.binds_note = f"{binds.show_key(token)} belongs to the game (options menu, screenshots). Try another key."
+        else:
+            self.finish_capture(token)
+            return
+        self.update()
+
+    def capture_pad(self):
+        held, view_held = self.pad.held_sources() if self.isActiveWindow() else (set(), False)
+        if not self.capture_armed:                   # wait until the button that chose the box is let go
+            self.capture_armed = not held and not view_held
+            return
+        if view_held:
+            self.cancel_capture()
+            return
+        for src in binds.PAD_SOURCES:
+            if src in held:
+                self.finish_capture(src)
+                self.pad.block_held()                # the press that bound it doesn't also act in the launcher
+                return
+
+    def binds_defaults(self):
+        if QMessageBox.question(self, "Keys and Buttons", "Put every key, mouse button and controller button back to the "
+                                "game's defaults?") != QMessageBox.StandardButton.Yes:
+            return
+        self.binds.reset()
+        self.binds_note = "Back to the defaults. Saved when you press Play."
+        self.update()
+
+    # ------------------------------------------------------------ music (ge7music.py)
+    def music_shown(self) -> bool:
+        return self.music.sdl is not None or self.fixed_time is not None      # (a render shows the switch too)
+
+    def toggle_music(self):
+        self.music_on = not self.music_on
+        self.prefs["music"] = self.music_on
+        self._save_prefs()
+        self.music_state_changed()
+        self.update()
+
+    def music_state_changed(self):
+        """Play or stop as the switch, the game and the recording say; record the music when it's missing."""
+        if self.music.sdl is None:
+            return
+        running = self.process is not None
+        if self.music_on and not running:
+            if self.music.available():
+                self.music.start()
+            elif self.recorder.state == "idle" and self.recorder.needed():
+                self.recorder.start()
+        else:
+            self.music.stop()
+            if running:
+                self.recorder.cancel()
+
+    # ------------------------------------------------------------ Updates (ge7update.py)
+    def refresh_update_row(self):
+        have = upd.installed(self.root)
+        st = self.update_state
+        if st == "checking":
+            label, note = "Checking…", "Asking GitHub for the latest release"
+        elif st == "downloading":
+            label, note = self.update_note or "Downloading…", "The game, your settings and saves stay as they are"
+        elif st == "available":
+            label, note = f"Get {self.update_info['tag']}", "A newer release is out: choose to download and install it"
+        elif st in ("latest", "error"):
+            label = have or "Your own build"
+            note = self.update_note
+        else:
+            label = have or "Your own build"
+            note = "Choose to check for a newer release" if have else "Not from a release: choose to check for one"
+        self.update_row.choices = [("", label, note)]
+
+    def update_launcher(self):
+        """Files › Updates: check; when a newer release is out, download it and install it (asked first)."""
+        if self.update_state in ("checking", "downloading"):
+            return
+        if self.update_state == "available":
+            self.offer_update()
+            return
+        self.update_state, self.update_note = "checking", ""
+        self.refresh_update_row()
+
+        def work():
+            try:
+                self.update_info = upd.check(self.root)
+                self.update_state = "found" if self.update_info["newer"] or self.update_info["have"] is None else "none"
+            except upd.UpdateError as err:
+                self.update_note, self.update_state = str(err), "failed"
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_arrived(self):
+        """(the frame timer) a check or a download finished in its thread"""
+        st, info = self.update_state, self.update_info
+        if st == "failed":
+            self.update_state = "error"
+        elif st == "none":
+            self.update_state, self.update_note = "latest", f"Up to date: {info['tag']} is the latest release"
+        elif st == "found":
+            if info["asset"] is None:
+                self.update_state = "latest"
+                self.update_note = f"{info['tag']} has no download for this system yet"
+            else:
+                self.update_state = "available"
+                self.refresh_update_row()
+                self.offer_update()
+                return
+        elif st == "downloaded":
+            self.refresh_update_row()
+            self.install_update()
+            return
+        self.refresh_update_row()
+        self.update()
+
+    def offer_update(self):
+        info = self.update_info
+        size = info["asset"]["size"] / 1e6
+        have = info["have"]
+        if have and not info["newer"]:
+            return
+        text = (f"{info['name']} ({info['tag']}) is out; this copy is {have}." if upd.tag_key(have) else
+                f"The latest release is {info['name']} ({info['tag']}). This copy wasn't installed from a release"
+                + (f" ({have})" if have else "") + ", so installing it replaces this build.")
+        box = QMessageBox(QMessageBox.Icon.Question, "Update GoldenEye Uplink",
+                          f"{text}\n\nDownload it ({size:.0f} MB) and install it now? Your game file, settings, saves "
+                          "and artwork stay as they are. The launcher starts again when it's done.", parent=self)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.button(QMessageBox.StandardButton.Yes).setText("Download and Install")
+        box.button(QMessageBox.StandardButton.No).setText("Not Now")
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        if self.process or self.view != "main":
+            QMessageBox.information(self, "Update GoldenEye Uplink", "Leave the room and close the game first.")
+            return
+        self.update_state, self.update_note = "downloading", "Downloading 0%"
+        self.refresh_update_row()
+        self.update()
+        dest = self.root.parent / f".{self.root.name}.download"
+
+        def work():
+            def progress(done, total):
+                self.update_note = f"Downloading {100 * done // total}%" if total else f"Downloading {done // 1000000} MB"
+            try:
+                self.update_file = upd.download(info["asset"], dest, progress)
+                self.update_state = "downloaded"
+            except upd.UpdateError as err:
+                shutil.rmtree(dest, ignore_errors=True)
+                self.update_note, self.update_state = str(err), "failed"
+        threading.Thread(target=work, daemon=True).start()
+
+    def install_update(self):
+        """On the main thread, the download checked: put it in place and start again."""
+        dest = self.update_file.parent
+        if self.process or self.view != "main":
+            self.update_state, self.update_note = "error", "Not installed: a game or a room was open"
+            self.refresh_update_row()
+            return
+        self.recorder.cancel()
+        self.music.stop()
+        try:
+            if IS_WIN:
+                upd.run_installer(self.update_file, self.root)     # it waits for this launcher to close, then reopens it
+            else:
+                upd.install_archive(self.root, self.update_file, GAME_EXE)
+                shutil.rmtree(dest, ignore_errors=True)
+                upd.relaunch(self.root)
+        except (upd.UpdateError, OSError) as err:
+            shutil.rmtree(dest, ignore_errors=True)
+            self.update_state, self.update_note = "error", str(err)
+            self.refresh_update_row()
+            QMessageBox.warning(self, "Update GoldenEye Uplink", f"The update wasn't installed: {err}\n\nThis copy is unchanged.")
+            return
+        self._save_prefs()
+        QApplication.quit()
 
     def open_server_guide(self):
         for guide in (self.root / "tools" / "netplay" / "SERVER.md", self.root / "README.md"):
@@ -978,7 +1299,7 @@ class LaunchView(QWidget):
             return
         self.stop_editing()
         if not self.game_found:
-            self.find_game()
+            self.find_game_folder()
             return
         if IS_MAC and self.no_rom and not self.choose_rom():
             return
@@ -995,7 +1316,7 @@ class LaunchView(QWidget):
         else:
             self.join_game()
 
-    def find_game(self):
+    def find_game_folder(self):
         """Choose the game's folder; remember it and open the launcher on it."""
         start = next((str(p.parent) for p in usual_places() if p.parent.exists()), str(Path.home()))
         chosen = QFileDialog.getExistingDirectory(self, "Choose your GoldenEye 007 folder", start)
@@ -1053,6 +1374,8 @@ class LaunchView(QWidget):
         return True
 
     def start_game(self, extra, args=()):
+        self.recorder.cancel()          # the hidden recording run (if any) ends and puts the folder back first
+        self.music.stop()               # no audio device or audio thread in the launcher while the game runs
         try:
             self.data.mkdir(parents=True, exist_ok=True)
             self.log_handle = open(self.data / "ge007.log", "w", encoding="utf-8", errors="replace")
@@ -1122,6 +1445,7 @@ class LaunchView(QWidget):
         was_match, self.match = self.match, None
         self.ini.reload()
         self._build_settings()              # the game may have changed its own settings (F10)
+        self.music_state_changed()          # the music again (or its recording, the game having prepared its files)
         self.pad.resume()
         self.show()
         self.raise_()
@@ -1170,6 +1494,8 @@ class LaunchView(QWidget):
         self.stop_editing()
         self._save_prefs()
         self.leave_lobby()
+        self.recorder.cancel()
+        self.music.stop()
         e.accept()
 
     # ------------------------------------------------------------ hosting and joining
@@ -1533,7 +1859,9 @@ class LaunchView(QWidget):
                 self.editing.key if self.editing else None, self.caret_on if self.editing else None, rows,
                 tuple(sorted((k, v[0]) for k, v in self.notes.items())), lobby, lrows, self.lobby_note,
                 self.now() - self.copied_at < 1.6, self.probe is not None, self.play_enabled, self.no_rom, self.note,
-                self.hero is None, self.logo is None, len(self.photos), self.lan_text, self.lan_room, self.server_addr, self.pad.connected())
+                self.hero is None, self.logo is None, len(self.photos), self.lan_text, self.lan_room, self.server_addr, self.pad.connected(),
+                self.music_on, self.capture, self.binds_note, self.update_state,
+                tuple(tuple(v) for v in self.binds.keys.values()), tuple(tuple(v) for v in self.binds.pads.values()))
 
     def paint(self, p: QPainter, scale: float = 1.0):
         """A frame is one copy of a finished picture (the backdrop and everything still, rebuilt only when one of
@@ -1885,31 +2213,95 @@ class LaunchView(QWidget):
                     self.is_focus(("btn", "done")))
 
     def paint_guide(self, p):
-        p.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 170))
+        """Keys and Buttons: every action, its two keyboard and mouse boxes and its two controller boxes."""
+        p.fillRect(QRectF(0, 0, W, H), QColor(0, 0, 0, 178))
         g = self.GUIDE
         look.panel(p, g, lit=True, fill=0.95)
-        look.draw_text(p, "KEYS AND BUTTONS", look.heavy(30, kern=7), look.GOLD, QRectF(g.left(), g.top() + 20, g.width(), 40),
+        look.draw_text(p, "KEYS AND BUTTONS", look.heavy(28, kern=7), look.GOLD, QRectF(g.left(), g.top() + 16, g.width(), 40),
                        Qt.AlignmentFlag.AlignHCenter, shadow=0.7)
-        look.diamond_rule(p, g.left() + 60, g.right() - 60, g.top() + 72)
-        cols = (g.left() + 44, g.left() + 300, g.left() + 560)
-        y = g.top() + 88
-        for x, head in zip(cols, ("ACTION", "KEYBOARD AND MOUSE", "CONTROLLER")):
-            look.draw_text(p, head, look.ui(12.5, QFont.Weight.Bold, kern=3.5), look.GOLD, QRectF(x, y, 240, 18))
-        y += 26
-        for i, (action, keys, pad) in enumerate(CONTROLS):
-            r = QRectF(g.left() + 30, y + i * 31, g.width() - 60, 29)
+        look.diamond_rule(p, g.left() + 60, g.right() - 60, g.top() + 64)
+        cols = self.GUIDE_COLS
+        y = g.top() + 80
+        look.draw_text(p, "ACTION", look.ui(12.5, QFont.Weight.Bold, kern=3.5), look.GOLD, QRectF(g.left() + cols[0], y, 200, 18))
+        look.draw_text(p, "KEYBOARD AND MOUSE", look.ui(12.5, QFont.Weight.Bold, kern=3.5), look.GOLD,
+                       QRectF(g.left() + cols[1], y, 2 * self.BIND_W + 8, 18), Qt.AlignmentFlag.AlignHCenter)
+        pad_head = "CONTROLLER" + ("  ·  CUSTOM" if self.binds.pad_custom else "")
+        look.draw_text(p, pad_head, look.ui(12.5, QFont.Weight.Bold, kern=3.5), look.GOLD,
+                       QRectF(g.left() + cols[3], y, 2 * self.BIND_W + 8, 18), Qt.AlignmentFlag.AlignHCenter)
+        for i, (label, kkey, pkey) in enumerate(binds.ACTIONS):
+            r = QRectF(g.left() + 22, g.top() + self.BIND_TOP + i * self.BIND_ROW, g.width() - 44, self.BIND_ROW)
             if i % 2 == 0:
-                p.fillRect(r, QColor(255, 255, 255, 10))
-            look.draw_text(p, action, look.body(15, True), look.TEXT, QRectF(cols[0], r.top(), 250, 29))
-            look.draw_text(p, keys, look.body(15), look.QColor("white"), QRectF(cols[1], r.top(), 250, 29))
-            look.draw_text(p, pad, look.body(15), look.QColor("white"), QRectF(cols[2], r.top(), 220, 29))
-        foot = y + len(CONTROLS) * 31 + 14
-        look.draw_text(p, "F10 in the game rebinds every control. In the launcher: arrows or the D-pad move, Return or A chooses, "
-                          "Esc or B goes back; Command-Q (Ctrl+Q on Windows and Linux) or holding View + Menu quits.",
-                       look.body(13, italic=True), look.DIM, QRectF(g.left() + 44, foot, g.width() - 88, 44),
-                       Qt.AlignmentFlag.AlignHCenter, wrap=True)
+                p.fillRect(r, QColor(255, 255, 255, 9))
+            look.draw_text(p, label, look.body(15, True), look.TEXT, QRectF(g.left() + cols[0], r.top(), 200, self.BIND_ROW))
+            for col, key, slots, show in (("k", kkey, self.binds.keys.get(kkey), binds.show_key),
+                                          ("p", pkey, self.binds.pads.get(pkey), binds.show_pad)):
+                for slot in range(binds.SLOTS):
+                    br = self.bind_rect(col, i, slot)
+                    if not key:
+                        if slot == 0:
+                            look.draw_text(p, "—", look.body(14), look.alpha(look.DIM, 0.5), br, Qt.AlignmentFlag.AlignHCenter)
+                        continue
+                    id = ("bind", f"{col}{i}.{slot}")
+                    waiting = self.capture == (col, i, slot)
+                    lit = waiting or self.is_focus(id) or self.is_hot(id)
+                    p.fillRect(br, QColor(46, 38, 22, 235) if waiting else QColor(34, 28, 20, 220) if lit else QColor(10, 10, 12, 170))
+                    p.setPen(QPen(look.RED if waiting else look.alpha(look.GOLD if lit else look.GOLD_DIM, 0.9), 1.4 if lit else 1))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawRect(br.adjusted(0.5, 0.5, -0.5, -0.5))
+                    if waiting:
+                        text, color, font = ("Press a key…" if col == "k" else "Press a button…"), look.GOLD_HI, look.body(13.5, italic=True)
+                    else:
+                        text = show(slots[slot]) if slots else ""
+                        color = look.QColor("white") if lit else look.TEXT
+                        font = look.fitted(text or "—", lambda z: look.body(z), 14.5, br.width() - 12, 10)
+                        if not text:
+                            text, color = "—", look.alpha(look.DIM, 0.6)
+                    look.draw_text(p, text, font, color, br, Qt.AlignmentFlag.AlignHCenter)
+        foot = g.top() + self.BIND_TOP + len(binds.ACTIONS) * self.BIND_ROW + 8
+        note = self.binds_note or ("Choose a box, then press the key, mouse button or controller button for it. Delete clears a "
+                                   "box. Fixed: the mouse wheel changes weapon, F10 opens the game's options, the left stick "
+                                   "moves and the right stick looks.")
+        look.draw_text(p, note, look.body(13, italic=True), look.GOLD_HI if self.binds_note else look.DIM,
+                       QRectF(g.left() + 44, foot, g.width() - 88, 40), Qt.AlignmentFlag.AlignHCenter, wrap=True)
+        look.button(p, self.guide_defaults_rect(), "DEFAULTS", "plain", self.is_hot(("btn", "defaults")),
+                    self.pressed == ("btn", "defaults"), self.is_focus(("btn", "defaults")))
         look.button(p, self.guide_done_rect(), "DONE", "plain", self.is_hot(("btn", "done")), self.pressed == ("btn", "done"),
                     self.is_focus(("btn", "done")))
+
+    def paint_music(self, p):
+        """The music switch: a speaker and ON or OFF, bottom left; M flips it."""
+        if not self.music_shown():
+            return
+        r = self.MUSIC
+        id = ("btn", "music")
+        lit = self.is_hot(id) or (self.is_focus(id) and self.sheet < 0 and not self.guide)
+        p.save()
+        p.fillRect(r, QColor(36, 30, 20, 225) if lit else QColor(12, 12, 14, 200))
+        p.setPen(QPen(look.alpha(look.GOLD if lit else look.GOLD_DIM, 0.95), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+        on = self.music_on
+        ink = look.GOLD_HI if on else look.DIM
+        # a speaker: a box, a cone, and sound waves when on (a slash when off)
+        x, cy = r.left() + 12, r.center().y()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(ink)
+        p.drawRect(QRectF(x, cy - 3.5, 4.5, 7))
+        from PySide6.QtGui import QPolygonF
+        p.drawPolygon(QPolygonF([QPointF(x + 4.5, cy - 3.5), QPointF(x + 10, cy - 8), QPointF(x + 10, cy + 8), QPointF(x + 4.5, cy + 3.5)]))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if on:
+            p.setPen(QPen(ink, 1.4))
+            for k, rad in enumerate((4.5, 8.0)):
+                p.drawArc(QRectF(x + 10 - rad, cy - rad, rad * 2, rad * 2), -50 * 16, 100 * 16)
+        else:
+            p.setPen(QPen(look.RED, 1.8))
+            p.drawLine(QPointF(x + 13, cy - 5), QPointF(x + 21, cy + 5))
+            p.drawLine(QPointF(x + 21, cy - 5), QPointF(x + 13, cy + 5))
+        label = "MUSIC ON" if on else "MUSIC OFF"
+        look.draw_text(p, label, look.ui(11.5, QFont.Weight.Bold, kern=2.5), look.QColor("white") if lit else (look.TEXT if on else look.DIM),
+                       QRectF(r.left() + 36, r.top(), r.width() - 42, r.height()))
+        p.restore()
 
     # connecting --------------------------------------------------------------------------
     def paint_connecting(self, p, t):
@@ -2109,7 +2501,7 @@ class LaunchView(QWidget):
             hints = ("Arrows choose  ·  Return changes  ·  P starts  ·  Esc leaves the room" if self.lobby and self.lobby["you"] == 0
                      else "Arrows choose  ·  Return changes  ·  Esc leaves the room")
         elif self.guide:
-            hints = "Esc closes"
+            hints = "Return chooses a box  ·  Delete clears it  ·  Esc cancels or closes"
         elif self.view == "connecting":
             hints = "Esc cancels"
         elif self.sheet >= 0:
@@ -2118,8 +2510,16 @@ class LaunchView(QWidget):
             hints = "Click a card or a tile  ·  arrows move  ·  Return chooses  ·  P plays  ·  Esc quits"
         if self.pad.connected():
             hints += "   ·   Controller: A chooses, B back, hold View + Menu to quit"
-        look.draw_text(p, hints, look.body(13), look.alpha(look.DIM, 0.85), QRectF(50, 722, 760, 22), shadow=0.6)
-        ident = "NETWORK PLAY  ·  " + (build_identity(self.exe).upper() if self.exe.exists() else "NO GAME")
+        if self.music_shown():
+            self.paint_music(p)
+            hints += "  ·  M: music"
+            hint_r = QRectF(self.MUSIC.right() + 16, 722, 700 - self.MUSIC.right() - 24, 22)
+        else:
+            hint_r = QRectF(50, 722, 640, 22)
+        look.draw_text(p, hints, look.fitted(hints, lambda z: look.body(z), 13, hint_r.width(), 10.5),
+                       look.alpha(look.DIM, 0.85), hint_r, shadow=0.6)
+        ident = ((upd.installed(self.root) or "UPLINK").upper() + "  ·  "
+                 + (build_identity(self.exe).upper() if self.exe.exists() else "NO GAME"))
         look.draw_text(p, ident, look.ui(10.5, QFont.Weight.Bold, kern=3.5), look.alpha(look.DIM, 0.7),
                        QRectF(700, 722, 372, 22), Qt.AlignmentFlag.AlignRight)
 
