@@ -1,117 +1,113 @@
-# GoldenEye 007 PC Port - @VERSION@
+# GoldenEye Uplink
 
-A native PC port of the original Nintendo 64 *GoldenEye 007*, compiled from the
+GoldenEye 007 (Nintendo 64, 1997) played together over the internet: deathmatch for two to four players and
+the story campaign in co-op for up to four, each on their own PC or Mac, plus split screen on one machine.
+It runs the game's own code natively, compiled from the
 [GoldenEye 007 decompilation](https://github.com/n64decomp/007). No emulator.
 
-The full single-player campaign runs at a steady 60 fps, or higher on a fast
-display (90 to 240 fps, or Auto to match your monitor: F10 -> *Video*), and
-2-4 player split-screen multiplayer works on every multiplayer map. This is a pre-1.0
-release: the known issues are listed at
-<https://github.com/jkdansereau/goldeneye-pc-port/blob/main/docs/ROADMAP.md#known-issues>.
-Feedback is very welcome.
+Project, source and new releases: <https://github.com/Joshspeakman/goldeneye-uplink>
 
-Project & source: <https://github.com/jkdansereau/goldeneye-pc-port>
-
-This is the **@PLATFORM@** build. The executable is `@EXE@`.
+This is the **@PLATFORM@** build. Play from **GoldenEye Launcher** in this folder; the game program itself
+is `@EXE@`.
 
 ---
 
-## 1. You must supply your own ROM
+## 1. You need your own ROM
 
-This package contains **no Nintendo code and no game data**. You need a
-*GoldenEye 007* Nintendo 64 ROM that **you legally own**, US (NTSC-U)
-version, big-endian `.z64`:
+This package contains **no Nintendo code and no game data**. You need a *GoldenEye 007* Nintendo 64 ROM that
+**you legally own**, US (NTSC-U) version, `.z64`:
 
 | Region | ROM filename | SHA-1 |
 |---|---|---|
 | NTSC-U (US) | `ge007.ntsc-final.z64` | `abe01e4aeb033b6c0836819f549c791b26cfde83` |
 
-PAL (EU) and JP ROMs are not supported by this package yet.
+Online rooms require exactly this version, so PAL and Japanese ROMs aren't supported.
 
-To check your file: on Windows, `certutil -hashfile ge007.ntsc-final.z64 SHA1`;
-on Linux, `sha1sum ge007.ntsc-final.z64`; on macOS, `shasum ge007.ntsc-final.z64`.
+To check your file: on Windows, `certutil -hashfile ge007.ntsc-final.z64 SHA1`; on Linux,
+`sha1sum ge007.ntsc-final.z64`; on macOS, `shasum ge007.ntsc-final.z64`.
 
 @DEPS@
-## 2. Set up (one time)
+## 2. Start
 
-1. Unpack this folder anywhere (on Windows, not inside the zip).
-2. Make a `data` folder next to `@EXE@`.
-3. Copy your ROM into it, named exactly: `data/ge007.ntsc-final.z64`
+- **Windows:** the Setup program copies your ROM in for you. Using this folder directly, put the ROM in a
+  `data` folder here as `data/ge007.ntsc-final.z64`.
+- **macOS:** open **GoldenEye Launcher**. The first time you press Play it asks for your ROM, checks it, and
+  copies it in.
+- **Linux:** put the ROM in a `data` folder here as `data/ge007.ntsc-final.z64`, then open **GoldenEye
+  Launcher**.
 
-That's all. On first launch the game generates its asset files from the ROM
-(`data/pcmodels-ntsc-final/` and `data/pccg-ntsc-final/`); that first run
-takes a few extra seconds. No Python, no compiler, nothing to install. If
-you replace the ROM later, delete those two folders and they are made again.
+On first launch the game prepares its files from your ROM (`data/pcmodels-ntsc-final/` and
+`data/pccg-ntsc-final/`), which takes a few extra seconds. The launcher also records the game's watch music
+from your ROM once, hidden and silent, for about a minute; the **Music** switch at the bottom left turns it
+off.
 
-## 3. Run
+The downloads aren't signed with a paid certificate: on Windows SmartScreen may say "Windows protected your
+PC" (choose **More info**, then **Run anyway**).
 
-Run `@EXE@` **from this folder**. On Windows, SmartScreen may say "Windows
-protected your PC" because the exe is not code-signed: click **More info**,
-then **Run anyway**.
+## 3. Playing together
 
-> If the game exits right away reporting missing data, run the generator
-> yourself from this folder (`prepare-assets/ge007-convert`; on Windows,
-> `prepare-assets\ge007-convert.exe`). On success it prints one line per pass
-> and ends with `prepare-assets: done.`
+- **Online:** someone in your group runs a match server (no server is built in; `tools/netplay/SERVER.md`
+  shows how, on Fly.io, Edgegap or any computer). The host picks **Host a Game**, types the server under
+  **Match Server** and presses **Open Room**; **Copy** puts the invite (`K7Q-M4X @ server`) on the clipboard.
+  Friends pick **Join a Game** and paste it. A host can also list the room under **Find a Game**, with an
+  optional password.
+- **Local network:** **Host a Game › Local Network** runs the server inside the host's launcher; friends join
+  by its address.
+- **Every player needs this same release and the US ROM.** Mac, Windows and Linux play in the same room.
 
 ## 4. Controls (defaults)
 
 | Action | Keyboard / mouse | Controller |
 |---|---|---|
-| Move / strafe | `W` `A` `S` `D` | Left stick (or D-pad) |
+| Move / strafe | `W` `A` `S` `D` | Left stick |
 | Move / turn | Arrow keys | - |
 | Aim / look | Mouse | Right stick |
 | Fire | Left mouse | Right trigger |
-| Aim mode | Right mouse / `LShift` | Left trigger / LB |
-| Use / interact | `E` | A |
+| Aim mode | Right mouse / `Left Shift` | Left trigger / LB |
+| Use / back | `E` | A |
+| Next weapon | `Q` / mouse wheel | Y |
 | Reload | `R` | X |
-| Crouch | `LCtrl` | Left or right stick click |
-| Cycle owned gadgets | Watch inventory | B |
-| Next weapon | Mouse wheel down / `Q` | Y |
-| Previous weapon | Mouse wheel up | - |
-| Start | `Enter` / `Tab` | Start |
-| Options overlay | `F10` | Select |
+| Crouch (toggles) | `Left Ctrl` | Either stick press |
+| Cycle gadgets | Watch inventory | B |
+| Pause / the watch | `Enter` / `Tab` | Start |
+| Options menu | `F10` or `Esc` | Back / View |
 
-Everything is rebindable in the options overlay: *Key Bindings* for keyboard
-and mouse, *Controller* for each controller (pick a player first).
+Rebind them in the launcher under **Controls › Keys and Buttons**, or in the game's F10 menu.
 
-**Split-screen:** pick Multiplayer from the main menu. With one controller,
-keyboard/mouse is player 1 and the controller is player 2; with two or more
-controllers, the controllers take players 1-4.
+**Split screen:** pick Multiplayer from the game's main menu, or *Co-op Missions* for two players in the
+story missions. With one controller, keyboard and mouse are player 1 and the controller is player 2.
 
 @DECK@
 ## 5. Your files
 
-Everything stays inside this folder; nothing is written anywhere else.
+Everything stays inside this folder.
 
 | File | What it is |
 |---|---|
-| `data/ge007.eep` | Your game progress. Copy it somewhere safe (with the game closed) to back it up. |
-| `tools/eep_convert.py` | Takes a save back to an N64 emulator: `python tools/eep_convert.py pc-to-n64 data/ge007.eep back-to-emulator.eep`. Saves from an emulator (1964, Project64, ...) need no tool: with the game closed, copy the `.eep` to `data/ge007.eep`; the first launch converts it and keeps the original as `data/ge007.eep.emulator.bak`. Needs Python 3. |
-| `data/ge007.ini` | Your settings. |
+| `data/ge007.eep` | Your game progress. Saves from 1964 or Project64 load directly: with the game closed, copy the `.eep` in as `data/ge007.eep`. |
+| `data/ge007.ini` | The game's settings, including your key and button bindings. |
+| `data/launcher.json` | The launcher's choices: your name, saved match servers, the music switch. |
+| `data/launcher-music.wav` | The watch music, recorded from your ROM. |
+| `data/crash-logs/` | Crash logs the launcher kept (unless you turned the crash log off). |
 | `data/pcmodels-*/`, `data/pccg-*/`, `data/ge007.shaders` | Generated files. Safe to delete; they are made again. |
-| `ge007.crash.log` | Written in the folder you launched from if the game crashes. |
 
-## 6. Updating to a newer version
+## 6. Updating
 
-Unpack the new version into a new folder, then copy your ROM, `ge007.eep`
-and `ge007.ini` into its `data` folder. Don't copy the generated
-`pcmodels-*` / `pccg-*` folders: the new version makes its own.
+In the launcher, **Files › Updates** checks for a newer release, downloads it, checks its SHA-256 and installs
+it over this folder. Your ROM, settings, saves and artwork stay as they are.
 
 ## 7. Problems?
 
-- **Black screen or no window:** update your graphics driver (OpenGL 3.0 is
-  needed).
-- **The game crashes:** open an issue at
-  <https://github.com/jkdansereau/goldeneye-pc-port/issues> and attach
-  `ge007.crash.log`, the output of `@EXE@ --version`, your OS, your GPU and
-  your ROM's SHA-1. **Never attach the ROM itself.**
+- **Black screen or no window:** update your graphics driver (OpenGL 3.0 is needed).
+- **The game crashes:** the launcher shows a crash log; **Send report** opens an issue at
+  <https://github.com/Joshspeakman/goldeneye-uplink/issues> with it filled in, for you to read and submit.
+  Add your OS and GPU. **Never attach the ROM itself.**
 
 ## 8. Legal
 
-Non-commercial fan preservation / research project. **Not** affiliated with,
-endorsed by, or sponsored by Nintendo, Rare, Microsoft, MGM, Danjaq, or EON
-Productions. No ROM, game assets, or official logos are distributed.
+Non-commercial fan project. **Not** affiliated with, endorsed by, or sponsored by Nintendo, Rare, Microsoft,
+MGM, Danjaq, or EON Productions. No ROM, game assets, or official logos are distributed. GoldenEye Uplink is
+built on the [GoldenEye 007 PC port](https://github.com/jkdansereau/goldeneye-pc-port).
 
-See `licenses/` for the port's MIT license, the upstream project `NOTICE`, and
-the third-party library licenses (SDL2, zlib@LICENSE_EXTRA@).
+See `licenses/` for the MIT license, the upstream project's `NOTICE`, and the third-party library licenses
+(SDL2, zlib@LICENSE_EXTRA@).

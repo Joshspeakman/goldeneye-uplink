@@ -40,7 +40,7 @@ chmod 755 "$dest/GoldenEye Launcher"
 mkdir -p "$dest/tools/netplay"
 cp tools_pc/netplay/{ge7server.py,Dockerfile,fly.toml,edgegap.json,SERVER.md} "$dest/tools/netplay/"
 cat > "$dest/READ ME.txt" <<'EOF'
-GoldenEye 007 PC port, network play build (Linux, x86-64)
+GoldenEye Uplink (Linux, x86-64)
 
 Keep this folder somewhere of your own, for example ~/Games, and open "GoldenEye Launcher". Put your own
 GoldenEye 007 (US) game file (.z64) in the data folder here; the game prepares the rest from it the first

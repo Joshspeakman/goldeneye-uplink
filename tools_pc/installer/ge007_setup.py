@@ -1,4 +1,4 @@
-"""GoldenEye 007 PC port (network play build): portable installer for Windows.
+"""GoldenEye Uplink: portable installer for Windows.
 
 One exe, no administrator rights, no registry: it unpacks the game and its launcher into a folder of your
 choice (by default %LOCALAPPDATA%\\Programs\\GoldenEye 007), copies your own game file (ROM) into it, and
@@ -209,7 +209,7 @@ def window(args):
     status = tk.StringVar(value="")
 
     tk.Label(root, text="GOLDENEYE 007", font=big, fg="white", bg=INK).grid(row=0, column=0, columnspan=3, sticky="w", padx=26, pady=(22, 0))
-    tk.Label(root, text="PC PORT  ·  NETWORK PLAY EDITION  ·  SETUP", font=small, fg=GOLD, bg=INK).grid(row=1, column=0, columnspan=3, sticky="w", padx=28)
+    tk.Label(root, text="GOLDENEYE UPLINK  ·  SETUP", font=small, fg=GOLD, bg=INK).grid(row=1, column=0, columnspan=3, sticky="w", padx=28)
     tk.Frame(root, bg=GOLD, height=1, width=640).grid(row=2, column=0, columnspan=3, pady=(14, 18))
 
     def row(r, label, var, pick, hint):

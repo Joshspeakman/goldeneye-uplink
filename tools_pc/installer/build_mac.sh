@@ -50,7 +50,7 @@ ditto "$launcher" "$dest/GoldenEye Launcher.app"
 mkdir -p "$dest/tools/netplay"
 cp "$repo/tools_pc/netplay/"{ge7server.py,Dockerfile,fly.toml,edgegap.json,SERVER.md} "$dest/tools/netplay/"
 cat > "$dest/READ ME.txt" <<'EOF'
-GoldenEye 007 PC port, network play build (macOS, Apple silicon)
+GoldenEye Uplink (macOS, Apple silicon)
 
 Keep this folder somewhere of your own, for example ~/Games, and open "GoldenEye Launcher". The first
 time, press Play and choose your own GoldenEye 007 (US) game file (.z64): the launcher checks it and

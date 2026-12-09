@@ -75,7 +75,7 @@ def main():
             z.write(HERE.parent / "netplay" / name, f"tools/netplay/{name}")
             count += 1
         z.writestr("READ ME.txt",
-                   "GoldenEye 007 PC port, network play build\n\n"
+                   "GoldenEye Uplink\n\n"
                    "Open \"GoldenEye Launcher\" to play, change settings, or host or join a network game.\n"
                    "Your game file, settings and saves are in the data folder. This folder is the whole\n"
                    "install: move it or delete it as you like.\n")
