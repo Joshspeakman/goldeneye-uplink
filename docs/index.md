@@ -33,10 +33,11 @@ launcher, match server and installers. You bring your own ROM.
   character photos from your ROM, full controller use.
 - **Installers:** a one-file Windows setup that checks your ROM, a macOS app
   folder, a Linux folder.
+- **Public rooms** under Find a Game, with names and optional passwords.
+- **Keys and Buttons** in the launcher for every key, mouse button and
+  controller button, **updates** from the launcher, the game's **watch music**,
+  and a **crash log** you choose to send.
 - **Fixes** for a crash above 60 fps, a start-up stall and a level-load hang.
-- **Next release:** rebinding every key and button in the launcher, updates from
-  the launcher, the watch music in the launcher, public rooms with passwords,
-  and a crash log.
 
 </div>
 

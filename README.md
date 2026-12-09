@@ -33,7 +33,6 @@ deathmatch, an online co-op campaign, a launcher, a match server, installers and
 ## Contents
 
 - [What Uplink adds](#what-uplink-adds)
-- [Coming in the next release](#coming-in-the-next-release)
 - [Install](#install)
 - [Playing together](#playing-together)
 - [Controls](#controls)
@@ -54,6 +53,8 @@ deathmatch, an online co-op campaign, a launcher, a match server, installers and
 - **The host sets up the match** (stage, scenario, length, weapons, aiming, the picture's shape and field of
   view). Each player picks a character and a health handicap. When the match ends, everyone is back in the
   room.
+- **Public rooms.** A host can list a room under *Find a Game*, with a name and an optional password (only a
+  hash of it is kept, by the launcher and the server).
 - **Local network play.** Host a Game › Local Network runs the server inside the host's launcher; friends join
   by its address.
 - **Windows, macOS and Linux play in the same room.** All three compute the identical match. That took fixes
@@ -86,6 +87,16 @@ deathmatch, an online co-op campaign, a launcher, a match server, installers and
 - **The settings you need before playing**: display, frame rate, anti-aliasing, field of view, HUD size,
   mouse and stick speed, invert look, crouch mode, control scheme, volume. They're written to the game's own
   settings file; F10 in the game opens every other setting.
+- **Keys and Buttons:** rebind any action to any key, mouse button or controller button, two choices per action,
+  keyboard and controller side by side. A key already in use moves to the new action. The game reads them as
+  physical keys, so they work on any keyboard layout.
+- **Updates:** *Files › Updates* checks this repository's latest release. It downloads the file for your
+  system, checks it against the release's SHA-256, and installs it over your copy. Your ROM, settings, saves and
+  artwork stay put. Nothing is sent unless you choose it.
+- **The watch music**, recorded once from your own game (nothing is shipped). A *Music* switch (or the M key)
+  turns it off. While the game runs, the launcher closes its audio device completely.
+- **A crash log**, on unless you turn it off. It records what the game was doing when it stopped, with personal
+  details removed, and shows it to you. *Send report* opens a GitHub issue that you read and submit yourself.
 - **Your game's own pictures.** The character-select photos come from your ROM and fill the room's seats.
 - **Fully usable with a controller**, and only when the launcher is the window in front.
 - **Your own match servers** are saved; *Check* asks a server whether it's up, runs your version, and how far
@@ -119,24 +130,6 @@ Measured against the version Uplink started from (v0.6.0):
 - A **hang when a level loads** after a long session: the sound player's event queue could run dry. Two more
   waits on the music that could hang a load are fixed too.
 - The cross-platform fixes listed under [Online deathmatch](#online-deathmatch).
-
-## Coming in the next release
-
-These are on `main` now and go out with the next release:
-
-- **Keys and Buttons, in the launcher:** rebind any action to any key, mouse button or controller button,
-  two choices per action, keyboard and controller side by side. A key already in use moves to the new action.
-  The game reads them as physical keys, so they work on any keyboard layout.
-- **Updates, in the launcher:** *Files › Updates* checks this repository's latest release. It downloads the
-  file for your system, checks it against the release's SHA-256, and installs it over your copy. Your ROM,
-  settings, saves and artwork stay put. Nothing is sent unless you choose it.
-- **The watch music in the launcher**, recorded once from your own game (nothing is shipped). A *Music*
-  switch (or the M key) turns it off. While the game runs, the launcher closes its audio device completely.
-- **Public rooms:** a host can list a room under *Find a Game*, with a name and an optional password (only a
-  hash of it is kept, by the launcher and the server).
-- **A crash log**, on unless you turn it off. It records what the game was doing when it stopped, with personal
-  details removed, and is shown to you. *Send report* opens a GitHub issue that you read and submit yourself.
-- **Edgegap** as a second home for a match server, beside Fly.io and any computer of your own.
 
 ## Install
 
@@ -188,7 +181,7 @@ the whole story, including what's shared in a match and what stays your own.
 | Pause / the watch | `Enter` / `Tab` | Start |
 | Options menu | `F10` or `Esc` | Back / View |
 
-Rebind them under **Controls › Keys and Buttons** in the launcher (next release), or in the game's F10 menu.
+Rebind them under **Controls › Keys and Buttons** in the launcher, or in the game's F10 menu.
 The **Original** control scheme turns your controller into an N64 controller. Network matches always use
 the Modern scheme.
 
