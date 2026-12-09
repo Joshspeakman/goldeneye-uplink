@@ -199,7 +199,8 @@ class Recorder:
             keep[name] = f.read_bytes() if f.exists() else None
         env = {k: v for k, v in os.environ.items() if not k.startswith("GE_")}
         env.update(SDL_AUDIODRIVER="dummy", SDL_MAC_BACKGROUND_APP="1", GE_HIDDEN="1", GE_AUDIODUMP="1",
-                   GE_AUDIOTRACE="1", GE_INPUTSCRIPT=f"{start_read}:START")
+                   GE_AUDIOTRACE="1", GE_INPUTSCRIPT=f"{start_read}:START",
+                   GE_QUITFRAME="30000")   # it ends itself even if the launcher is gone (over 2 minutes at 240 fps)
         for f in (dump, trace):
             f.unlink(missing_ok=True)
         flags = 0x08000000 if sys.platform == "win32" else 0                 # CREATE_NO_WINDOW
