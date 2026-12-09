@@ -1,384 +1,308 @@
 <p align="center">
-  <img src="docs/img/icon/ge007-icon.png" width="112" alt="GoldenEye 007 PC Port">
+  <img src="docs/img/icon/ge007-icon.png" width="112" alt="GoldenEye Uplink">
 </p>
 
-<h1 align="center">GoldenEye 007 PC Port</h1>
+<h1 align="center">GoldenEye Uplink</h1>
 
 <p align="center">
-  The original Nintendo 64 GoldenEye 007 (1997) as a native game for Windows,
-  Linux, Steam Deck and macOS (Apple Silicon).
+  GoldenEye 007 (Nintendo 64, 1997) played together over the internet: deathmatch for two to four players
+  and the whole story campaign in co-op for up to four, each player on their own PC or Mac with the whole
+  screen. Windows, macOS and Linux, in the same room.
 </p>
 
-> **This project: GoldenEye 007 with online play.** Deathmatch for two to four players and the story missions
-> as a two-player co-op campaign, each player on their own PC or Mac with the whole screen, through a match
-> server on the internet or on a local network. It has its own launcher, match server and installers.
-> Guide: [docs/netplay.md](docs/netplay.md). Launcher: `tools_pc/launcher/`, match server: `tools_pc/netplay/`,
-> installers: `tools_pc/installer/`.
->
-> It began as a fork of the [GoldenEye 007 PC port](https://github.com/jkdansereau/goldeneye-pc-port) (v0.6.0)
-> and is developed on its own from here; the co-op rules build on basinwebb-ctrl's prototype (upstream issue
-> #169). Everything below this note is the port's own description and still holds for the game itself. The
-> download link below is the original port's; this project's builds are on this repository's Releases page.
+<p align="center">
+  <a href="https://github.com/Joshspeakman/goldeneye-uplink/releases/latest"><b>Download the latest release</b></a>
+  &nbsp;·&nbsp; <a href="docs/netplay.md">How network play works</a>
+  &nbsp;·&nbsp; <a href="tools_pc/netplay/SERVER.md">Run a match server</a>
+</p>
 
-The GoldenEye 007 PC Port is a native port built from the game's own
-reconstructed source code (the [GoldenEye 007 decompilation](https://github.com/n64decomp/007)),
-in the same family as the [Perfect Dark PC port](https://github.com/fgsfdsfgs/perfect_dark).
-It is not an emulator: the game is compiled for your PC and runs from your own
-ROM, with native widescreen, 60 fps or more (up to 240 on fast displays),
-mouse and keyboard or a modern controller, split-screen for up to 4 players,
-and an in-game options menu.
+**You need your own GoldenEye 007 ROM (US version, `.z64`).** Nothing from the game is in this repository or
+in the downloads: the launcher checks your file and the game prepares everything else from it on your machine.
 
-### [Download the latest release](https://github.com/jkdansereau/goldeneye-pc-port/releases/latest)
-
-**This repository and its downloads contain no ROM data and none of the
-original game assets. You need your own GoldenEye 007 ROM (US version) to play.**
+Uplink runs the game's own code natively, compiled from the reconstructed source of the
+[GoldenEye 007 decompilation](https://github.com/n64decomp/007). It is not an emulator. It is built on the
+[GoldenEye 007 PC port](https://github.com/jkdansereau/goldeneye-pc-port) and has grown well beyond it: online
+deathmatch, an online co-op campaign, a launcher, a match server, installers and a run of fixes
+([Built on](#built-on) has the details).
 
 <p align="center">
   <img src="docs/media/goldeneye-gh-preview.gif" width="64%"
-       alt="GoldenEye 007 running natively on PC: the Facility, the Dam sniper rifle and split-screen multiplayer">
-  <br><em>Recorded in the port: the Facility intro, the Archives, the Dam
-  sniper rifle, Silo, a 2-player match and the Dam ending.</em>
+       alt="GoldenEye 007 running natively: the Facility, the Dam sniper rifle and split-screen multiplayer">
 </p>
 
-## Table of contents
+## Contents
 
-- [Requirements](#requirements)
-- [Quick start](#quick-start)
+- [What Uplink adds](#what-uplink-adds)
+- [Coming in the next release](#coming-in-the-next-release)
+- [Install](#install)
+- [Playing together](#playing-together)
 - [Controls](#controls)
-- [What this port offers](#what-this-port-offers)
 - [FAQ](#faq)
-- [Status](#status)
-- [Roadmap](#roadmap)
 - [Building from source](#building-from-source)
 - [Documentation](#documentation)
-- [Contributing and forking](#contributing-and-forking)
-- [Credits](#credits)
+- [Built on](#built-on)
 - [Legal](#legal)
 
-## Requirements
+## What Uplink adds
 
-- **Windows:** Windows 10 or 11, 64-bit. Nothing to install: the download
-  carries its own runtime libraries and the one-time asset tool.
-- **Linux and Steam Deck:** 64-bit x86 Linux with glibc 2.31 or newer (Ubuntu
-  20.04+, Debian 11+, Fedora 32+, SteamOS). SDL2 is bundled.
-- **macOS (experimental):** an Apple Silicon Mac (M1 or later) on macOS 14 or
-  newer.
-- **Graphics:** OpenGL 3.0 (practically any PC GPU from the last fifteen
-  years). A 2011 laptop with Intel HD 3000 graphics holds 60 fps.
-- **Input:** keyboard and mouse, or an Xbox, PlayStation, Switch or other
-  SDL-supported controller; split-screen needs one controller per extra player.
+### Online deathmatch
 
-## Quick start
+- **Two to four players, each on their own computer** with the whole screen for their own view. The HUD,
+  radar and menus are laid out for a full screen; sound is heard from your own player.
+- **Rooms with a code.** The host opens a room and gets a code like `K7Q-M4X`. The invite names the server too
+  (`K7Q-M4X @ myserver.example.org`), so friends paste it whole. Nobody opens a port or changes a firewall.
+- **The host sets up the match** (stage, scenario, length, weapons, aiming, the picture's shape and field of
+  view). Each player picks a character and a health handicap. When the match ends, everyone is back in the
+  room.
+- **Local network play.** Host a Game › Local Network runs the server inside the host's launcher; friends join
+  by its address.
+- **Windows, macOS and Linux play in the same room.** All three compute the identical match. That took fixes
+  of its own: the game's own sine and cosine on every system, no fused multiply-add on Apple silicon, and a
+  fixed order for two random numbers that compilers evaluated differently.
+- **Built to stay in step.** Every game runs the whole match and sends only its controls. The input delay is
+  measured from each connection before the start (about 2 ticks on a local network, 5 to 6 online). A
+  dropped connection reconnects by itself and catches up. A player who leaves is dropped cleanly. The games
+  compare a checksum twice a second and report any difference.
 
-1. Download the build for your system from
-   [Releases](https://github.com/jkdansereau/goldeneye-pc-port/releases/latest)
-   and extract it. On Windows, don't run the exe from inside the zip.
-2. Make a `data/` folder next to the executable and put your ROM in it as
-   `ge007.ntsc-final.z64` (US version; [check your ROM](docs/user-guide.md#whats-a-rom)).
-3. Launch the game. The first start takes a few extra seconds while it
-   prepares the game files from your ROM.
-   - **Windows:** if SmartScreen appears (the exe isn't code-signed), click
-     **More info**, then **Run anyway**.
-   - **Steam Deck:** add the executable as a non-Steam game. It starts in
-     native 1280x800 fullscreen.
-   - **macOS:** run `xattr -dr com.apple.quarantine <folder>` once in
-     Terminal, then start `./ge007.aarch64`
-     (see the [macOS setup details](docs/user-guide.md#macos-apple-silicon-experimental)).
-4. Play. **F10** (controller: **Select**) opens the options menu.
+### The story campaign in co-op
+
+- **Up to four players** in the solo missions, every player as Bond, each on their own machine.
+- Everyone starts side by side. An objective is done when anyone does it, and everyone is told. Guards go
+  for whoever is nearest.
+- **A player who goes down rejoins** beside a partner who is still standing. The mission fails only when
+  everyone is down at once.
+- **Bond's watch is a shared pause**: whoever opens it stops the game for everyone, and the others see who
+  paused.
+- **Missions chain together.** Each one ends in a report for every player (objectives, time, completed or
+  not), then the next mission loads by itself, in the game's order from Dam to Egyptian. Any mission can be
+  picked in the room at any difficulty; nothing is written to your save.
+- **Two-player co-op on one machine** too: *Co-op Missions* in the game's mode-select menu, with a second
+  controller.
+
+### The launcher
+
+- **One window for every system** (Windows, macOS, Linux). Pick Single Player, Host a Game or Join a Game, and
+  the file folder on the right holds that card's choices.
+- **The settings you need before playing**: display, frame rate, anti-aliasing, field of view, HUD size,
+  mouse and stick speed, invert look, crouch mode, control scheme, volume. They're written to the game's own
+  settings file; F10 in the game opens every other setting.
+- **Your game's own pictures.** The character-select photos come from your ROM and fill the room's seats.
+- **Fully usable with a controller**, and only when the launcher is the window in front.
+- **Your own match servers** are saved; *Check* asks a server whether it's up, runs your version, and how far
+  away it is.
+- **Find Game** when the launcher can't see the game folder, and a window that fits small screens.
+
+### Installers
+
+- **Windows:** one `Setup.exe`, no administrator rights and no registry. It checks your ROM, adds shortcuts,
+  and running it again over an install keeps your settings and saves.
+- **macOS (Apple silicon):** a folder with the launcher app beside the game. The launcher asks for your ROM the
+  first time and copies it in.
+- **Linux (x86-64):** a folder with the game and the launcher.
+
+### In the game
+
+- **Escape opens the options menu** while you play, with Quit to Desktop.
+- **Brightness, contrast and saturation** on the Video page.
+- **Smoother motion above 60 fps**: mouse turns are no longer held to 60 Hz steps, and the in-between frames now
+  work in split screen and network matches too, for players, props and turns.
+- **No App Nap** on macOS during a network match, so a game in the background keeps time.
+
+### Fixed since the original port
+
+Measured against the version Uplink started from (v0.6.0):
+
+- A **crash in solo play above 60 fps**: a model that was never drawn could hand the render thread a bad
+  matrix.
+- An **occasional start-up stall** where the game never drew its first frame (about 1 launch in 60 under load).
+  A one-shot timer could be switched off just after it was set again.
+- A **hang when a level loads** after a long session: the sound player's event queue could run dry. Two more
+  waits on the music that could hang a load are fixed too.
+- The cross-platform fixes listed under [Online deathmatch](#online-deathmatch).
+
+## Coming in the next release
+
+These are on `main` now and go out with the next release:
+
+- **Keys and Buttons, in the launcher:** rebind any action to any key, mouse button or controller button,
+  two choices per action, keyboard and controller side by side. A key already in use moves to the new action.
+  The game reads them as physical keys, so they work on any keyboard layout.
+- **Updates, in the launcher:** *Files › Updates* checks this repository's latest release. It downloads the
+  file for your system, checks it against the release's SHA-256, and installs it over your copy. Your ROM,
+  settings, saves and artwork stay put. Nothing is sent unless you choose it.
+- **The watch music in the launcher**, recorded once from your own game (nothing is shipped). A *Music*
+  switch (or the M key) turns it off. While the game runs, the launcher closes its audio device completely.
+- **Public rooms:** a host can list a room under *Find a Game*, with a name and an optional password (only a
+  hash of it is kept, by the launcher and the server).
+- **A crash log**, on unless you turn it off. It records what the game was doing when it stopped, with personal
+  details removed, and is shown to you. *Send report* opens a GitHub issue that you read and submit yourself.
+- **Edgegap** as a second home for a match server, beside Fly.io and any computer of your own.
+
+## Install
+
+| System | Download | Needs |
+|---|---|---|
+| **Windows** | `GoldenEye-007-Netplay-Setup.exe` | Windows 10 or 11, 64-bit |
+| **macOS** | `GoldenEye-007-Netplay-macOS.tar.gz` | An Apple silicon Mac, macOS 13 or newer |
+| **Linux** | `GoldenEye-007-Netplay-linux-x86_64.tar.gz` | 64-bit x86 Linux (checked under WSL so far) |
+
+All three are on the [Releases page](https://github.com/Joshspeakman/goldeneye-uplink/releases/latest), each
+with its SHA-256. The downloads aren't signed with a paid certificate:
+
+- **Windows:** SmartScreen asks first. Choose **More info**, then **Run anyway**.
+- **macOS:** the first time, right-click **GoldenEye Launcher** and choose **Open**, or run
+  `xattr -dr com.apple.quarantine <folder>`.
+
+Then open **GoldenEye Launcher**. Graphics need OpenGL 3.0 or newer. Play works with keyboard and mouse, or an
+Xbox, PlayStation, Switch or other SDL-supported controller.
+
+## Playing together
+
+1. **Someone runs a match server**, or you use a friend's. Uplink has no server built in. Running one takes
+   a few minutes on Fly.io, Edgegap or any computer with Python 3: see
+   [`tools_pc/netplay/SERVER.md`](tools_pc/netplay/SERVER.md). On a local network you don't need one,
+   because the host's launcher is the server.
+2. **The host** picks Host a Game, types the server under **Match Server** (it's saved), and presses
+   **Open Room**. **Copy** puts the invite on the clipboard.
+3. **Everyone else** picks Join a Game, pastes the invite, and presses **Join**.
+4. In the room the host sets the game (deathmatch or co-op mission) and presses **Start**.
+
+**Every player needs the same release and the US ROM.** The room checks both and turns away a copy that differs.
+Play is never peer to peer: online, every game talks to the match server. [Network play](docs/netplay.md) has
+the whole story, including what's shared in a match and what stays your own.
 
 ## Controls
 
-| Action              | Keyboard / mouse         | Controller    |
-|---------------------|--------------------------|---------------|
-| Move / strafe       | `W` `A` `S` `D`           | Left stick (or D-pad) |
-| Move / turn         | Arrow keys               | -             |
-| Aim / look          | Mouse                    | Right stick   |
-| Fire                | Left mouse               | Right trigger |
-| Aim mode            | Right mouse / `LShift`   | Left trigger / LB |
-| Use / interact      | `E`                       | A             |
-| Reload              | `R`                       | X             |
-| Crouch (toggles)    | `LCtrl`                   | Left or right stick click |
-| Cycle owned gadgets | Watch inventory          | B             |
-| Next weapon         | Mouse wheel down / `Q`   | Y             |
-| Previous weapon     | Mouse wheel up           | -             |
-| Start               | `Enter` / `Tab`          | Start         |
-| Options menu        | `F10`                    | Select        |
+| Action | Keyboard and mouse | Controller |
+|---|---|---|
+| Move / strafe | `W` `A` `S` `D` | Left stick |
+| Move / turn | Arrow keys | — |
+| Aim / look | Mouse | Right stick |
+| Fire | Left mouse button | Right trigger |
+| Aim mode | Right mouse button / `Left Shift` | Left trigger / LB |
+| Use / back | `E` | A |
+| Next weapon | `Q` / mouse wheel | Y |
+| Reload | `R` | X |
+| Crouch (toggles) | `Left Ctrl` | Either stick press |
+| Cycle gadgets | Watch inventory | B |
+| Pause / the watch | `Enter` / `Tab` | Start |
+| Options menu | `F10` or `Esc` | Back / View |
 
-Everything is rebindable in the options menu. Rare's Xbox control styles are
-presets, and the **Original** control style turns your pad into an N64
-controller. The [user guide](docs/user-guide.md#controls) covers control
-styles, rebinding and split-screen.
-
-## What this port offers
-
-- **Real 60 fps, not a speed hack.** The game's logic counts time in 60 Hz
-  ticks. On the N64 it only drew a frame every 2–3 ticks (20–30 fps); here it
-  draws every tick, so you get 60 fps with the game, physics and AI running
-  at the N64's own speed. There is no CPU overclock or frame-skip patch involved,
-  and the few spots in the game that behaved differently at one tick per frame
-  are fixed to match the N64. Above 60 (90 to 240, or Auto), extra
-  frames are blended between ticks for smoothness, at the cost of one tick of
-  latency.
-- **Aiming that doesn't feel floaty.** *Aim style* picks the behavior.
-  **Centered** pins the crosshair in the middle, and the mouse or the right
-  stick turns the camera directly, like a modern shooter. **Original** keeps
-  the N64's crosshair that moves a little before the camera follows. The stick
-  has separate horizontal and vertical sensitivity, separate deadzones for each
-  stick, look smoothing and a trigger threshold. The mouse has raw input, an aim
-  curve, smoothing, and separate turn and aim-mode sensitivities.
-- **Dual analog and mouse and keyboard, built in.** No emulator remapping. The
-  right stick looks, the triggers fire and aim, and every button is rebindable,
-  for the keyboard, the mouse and each controller. Rare's Xbox control styles are
-  presets. If you want the N64 exactly, the **Original** control style turns the
-  pad into a strict virtual N64 controller.
-- **The whole game.** All 20 solo missions and the credits, with every
-  difficulty, 007 mode and the cheats, plus split-screen multiplayer for up to
-  4 players. Your emulator saves (1964, Project64) load directly.
-- **Faithful by construction.** It is the game's own reconstructed source
-  compiled natively, not an emulator and not a remake, so levels, guards and
-  weapons behave the way the N64 cartridge does. The few changes to game code
-  either keep that N64 behavior where the PC would otherwise differ (frame
-  rate, widescreen, compiler) or are opt-in extras, and the **Original N64**
-  display preset switches every visual improvement off at once.
-- **Modern display options:** native widescreen and ultrawide at any aspect ratio, high
-  resolutions, MSAA, adjustable FOV and draw distance, and HUD scaling.
-- **Windows, Linux, Steam Deck and (experimental) macOS** from one download
-  page, with an in-game options menu on F10 or the pad's Select button.
-
-Bots, online play, mod support and PAL/JP ROMs are on the
-[Roadmap](#roadmap).
-
-The [user guide](docs/user-guide.md#feature-list) has the full feature list.
-
-## Crash log
-
-The launcher's **Files › Crash Log** ("Keep a crash log") is on unless you turn it off. When the game stops
-unexpectedly, a short log is saved in the data folder's `crash-logs` folder (the newest 20 are kept) and shown to you,
-with Copy, Show the file and **Send report…**. It holds the game and its build, how it ended, where it stopped, your
-system version and computer model, the display options and the end of the session log. Nothing personal is collected: the
-home folder, account and computer names, drive names and network addresses are removed, and no files or game media are
-included. Nothing is sent on its own: Send report opens a GitHub issue page with the text filled in, which you read and
-submit yourself (it needs a GitHub account). With the setting off, crashes are handled as before. On macOS the report also carries the system's own summary of a
-crash (the failing thread's first frames).
+Rebind them under **Controls › Keys and Buttons** in the launcher (next release), or in the game's F10 menu.
+The **Original** control scheme turns your controller into an N64 controller. Network matches always use
+the Modern scheme.
 
 ## FAQ
 
 **Is this an emulator?**
-No. The game's code is compiled natively for your PC, the same way the
-Perfect Dark PC port works. Graphics go through OpenGL, and the N64 hardware
-is replaced by a small port layer.
+No. The game's own code, reconstructed by the decompilation project, is compiled natively for each system.
 
 **Do I need the game?**
-Yes. You need a ROM of the US (NTSC-U) version, dumped from a cartridge you
-own. PAL and Japanese ROMs are planned.
+Yes: a US (NTSC-U) ROM dumped from a cartridge you own. Online rooms require that exact version, so PAL and
+Japanese ROMs aren't supported.
 
-**Does it play like the original?**
-Yes. Levels, guards and weapons run on the game's own logic at its original
-speed. The **Original N64** display preset and the **Original** control style
-give you the N64 look and controls whenever you want them.
+**Can a Mac play with a Windows PC?**
+Yes, when both run the same release. Linux joins the same rooms.
 
-**Does it run on the Steam Deck?**
-Yes. The Linux download is the Deck build: add it as a non-Steam game and it
-starts in native 1280x800 fullscreen at up to 90 fps, with the options menu
-fully usable on the controller.
+**Is there a public server?**
+No. Someone in your group runs one (see [`SERVER.md`](tools_pc/netplay/SERVER.md)), or you play on a local
+network, where the host's launcher is the server.
 
-**Does it support ultrawide and high refresh rates?**
-Yes. Native widescreen works at any aspect ratio, including ultrawide, and the
-frame rate goes up to 240 fps on fast displays (Auto matches your monitor).
+**Does split screen still work?**
+Yes: up to four players on one machine for deathmatch, and two for co-op missions.
 
-**Is there online play, bots or mod support?**
-Not today. LAN play, bots and mod support are on the [roadmap](#roadmap) as
-opt-in extras.
-
-**Can I use HD textures?**
-Not in this release. A texture-pack loader is planned for 1.0.
-
-**How is this different from the XBLA recompilation projects?**
-Those projects statically recompile the unreleased Xbox 360 remaster, a
-separate version of the game. This project ports the original N64 game from
-its source code. See [About the project](docs/about.md#how-this-differs-from-the-other-goldeneye-pc-projects).
-
-**Can I keep my saves?**
-Yes. Your progress is a plain file, `data/ge007.eep`. Saves from 1964 or
-Project64 load directly (see [using an emulator save](docs/user-guide.md#using-an-emulator-save)),
-and updating keeps your save and settings (see [updating](docs/user-guide.md#updating)).
+**What does Uplink send over the internet?**
+In a network match, your controls go to the match server you chose, and the room's details go to the same
+server. *Updates* contacts GitHub only when you choose it. The launcher downloads the game's key art and logo
+once, from the LaunchBox Games Database's image host, if they're missing. A crash report is sent only if you
+press *Send report* and submit the issue yourself. The game's own *Check for updates* option (F10, off by
+default) still asks about the original port's releases; use the launcher's *Updates* for Uplink.
 
 **Was AI used to build it?**
-Yes. The port was developed with AI coding agents directed by one maintainer.
-Releases are checked by comparing captured frames from all 21 solo levels on
-Windows, crash sweeps on four platforms, and play-testing.
-[How it was made](docs/about.md#how-it-was-made) has the full story.
+Yes. Uplink, like the port it's built on, is developed with AI coding tools. Changes are checked by playing
+real matches between machines and comparing the games' state.
 
 **Something went wrong.**
-See [Troubleshooting](docs/user-guide.md#troubleshooting), or
-[open an issue](https://github.com/jkdansereau/goldeneye-pc-port/issues/new/choose)
-with `ge007.crash.log`, your OS and GPU. Never attach the ROM.
-
-## Status
-
-**v0.6.0 is the current release.** The whole campaign, the end credits and
-split-screen multiplayer are playable on Windows, Linux, Steam Deck and macOS.
-The project is pre-1.0, so expect new features and the occasional change
-between versions. Known issues and workarounds are in the
-[known-issues table](docs/ROADMAP.md#known-issues);
-[About the project](docs/about.md#status-in-detail) has the testing details and
-the [release history](docs/about.md#release-history).
-
-## Roadmap
-
-The goal is a **feature-complete, faithful** port: every mode and region the
-N64 cartridge ships, with modern options on top that can always be switched
-back to the original look and feel. Next up:
-
-- **PAL and JP ROM support** in the release packages
-  ([#85](https://github.com/jkdansereau/goldeneye-pc-port/issues/85)).
-- **A notarized macOS build**, Intel Macs and ARM Linux.
-- **A texture-pack loader** for HD texture packs.
-- **The 1.0 sign-off:** a full campaign playthrough and a split-screen session
-  on every platform that ships.
-
-After 1.0, opt-in extras that are always off by default: LAN play, bots,
-co-op and enhanced visuals. The full tracker is
-[`docs/ROADMAP.md`](docs/ROADMAP.md). If something matters to you, open an
-issue; it helps prioritize.
+[Open an issue](https://github.com/Joshspeakman/goldeneye-uplink/issues/new) with what you were doing, your
+system, and the crash log or `data/ge007.log`. Never attach the ROM.
 
 ## Building from source
 
-You need CMake 3.16+, a C/C++ toolchain, SDL2, zlib, OpenGL and Python 3, plus
-a one-time asset extraction from your ROM. On Windows, build in the MSYS2
-MINGW64 shell; on macOS, use Homebrew's GNU `gcc`.
+You need CMake 3.16+, a C/C++ toolchain, SDL2, zlib, OpenGL and Python 3, plus a one-time asset extraction
+from your ROM. On Windows build in the MSYS2 MINGW64 shell; on macOS use Homebrew's GNU `gcc`.
 
 ```sh
-git clone https://github.com/jkdansereau/goldeneye-pc-port.git
-cd goldeneye-pc-port
+git clone https://github.com/Joshspeakman/goldeneye-uplink.git
+cd goldeneye-uplink
 # extract assets from your ROM first (see docs/building.md), then:
 ./build-pc.sh ntsc-final
 ```
 
-[`docs/building.md`](docs/building.md) has the full walkthrough for Windows,
-Linux and macOS.
+- **The launcher** is Python with PySide6: `python tools_pc/launcher/ge007_launcher.py` runs it from source.
+  `tools_pc/launcher/build_launcher.py` freezes it.
+- **The packages:** `tools_pc/installer/` builds the Windows Setup, and the macOS and Linux folders.
+- **The match server** is one file of standard-library Python: `tools_pc/netplay/ge7server.py`.
+- **Network tests:** `tools_pc/netplay/nettest.py` runs a server and two to four copies of the game on one
+  machine and compares their state traces. `crosstest.py` does the same across machines.
+
+[`docs/building.md`](docs/building.md) has the full walkthrough for Windows, Linux and macOS.
 
 ## Documentation
 
-The docs are also published as a site:
-<https://jkdansereau.github.io/goldeneye-pc-port/>.
-
 | Doc | What's in it |
 |---|---|
-| [User guide](docs/user-guide.md) | Controls, settings and files, ROM check, macOS setup, updating, emulator saves, troubleshooting. |
-| [About the project](docs/about.md) | Release history, testing status, how it works. |
-| [Roadmap](docs/ROADMAP.md) | Open work and the known-issues table. |
-| [Building](docs/building.md) | Full build and asset-extraction guide. |
-| [Internals](docs/internals.md) | Architecture and the software RSP. |
-| [Porting notes](docs/porting-notes.md) | The recurring N64-to-PC bug classes, with fixes. |
-| [Security](docs/security.md) and [Fidelity](docs/fidelity.md) | What a release installs, and how closely it tracks the original game's logic. |
+| [Network play](docs/netplay.md) | Hosting, joining, co-op missions, what's shared, how matches stay in step. |
+| [Running a match server](tools_pc/netplay/SERVER.md) | Fly.io, Edgegap, or any computer. |
+| [User guide](docs/user-guide.md) | The game's settings, controls, files, saves and troubleshooting. |
+| [Building](docs/building.md) | Building and asset extraction on each system. |
+| [Internals](docs/internals.md) and [Porting notes](docs/porting-notes.md) | How the port layer works, and the N64-to-PC bug classes behind its fixes. |
 
-## Contributing and forking
+## Built on
 
-Issues and pull requests are welcome, and so are forks: the port layer, build
-system and `tools_pc/` are MIT-licensed and exist to be extended. Read
-[`CONTRIBUTING.md`](CONTRIBUTING.md) first: it has the ground rules that keep
-the port faithful, what to check before a pull request, and what a fork is
-asked to keep.
+Uplink began as a fork of the **[GoldenEye 007 PC port](https://github.com/jkdansereau/goldeneye-pc-port)**
+(v0.6.0) by jkdansereau and contributors, and is developed separately from it. The port did the work that
+made a native GoldenEye possible: the software RSP renderer, widescreen, frame rates above 60, the aim
+system, controls and split screen. Its engineering record is [`docs/porting-notes.md`](docs/porting-notes.md).
+The original port carries on with its own releases.
 
-## Credits
+The co-op campaign grew from **basinwebb-ctrl**'s co-op prototype (the original port's issue #169).
 
-This port is a thin layer on a large amount of other people's work.
+Uplink, the port and the game code stand on:
 
-**Prior work it is built on**
-
-- The [GoldenEye 007 decompilation](https://github.com/n64decomp/007), years of
-  effort by Larry Ficken ("kholdfuzion") and the project's contributors; plus
-  zoinkity's GoldenEye documentation, which the decomp started from. This port
-  is a fork of that repository.
-- The [Perfect Dark PC port](https://github.com/fgsfdsfgs/perfect_dark)
-  (Ryan Dwyer and contributors), the reference architecture for this port and
-  the source of the `fast3d` software RSP.
-- The [Perfect Dark decompilation](https://github.com/n64decomp/perfect_dark),
-  the sibling decomp the PD port is built on.
-- **Carnivorous**: author of the *Mouse Injector* input plugin for 1964 (the
-  "GEPD Edition" bundle). Its mouse-aim behaviour for GoldenEye/Perfect Dark is
-  what the in-game GEPD-style aim mode is modelled on; the implementation here
-  is an independent reimplementation of that behaviour, not derived code.
-  Thanks also to **Rice** and **schibo** of the 1964 team for the emulator it
-  shipped with.
-
-**Vendored / adapted code**
-
-- `port/fast3d/`: the software RSP, adapted from the PD port. It originates
-  with the [Ship of Harkinian](https://github.com/HarbourMasters) /
-  libultraship fast3d (© Emill, MaikelChan; MIT, see `port/fast3d/LICENSE.txt`),
-  which itself descends from
+- The [GoldenEye 007 decompilation](https://github.com/n64decomp/007): years of work by Larry Ficken
+  ("kholdfuzion") and contributors, starting from zoinkity's GoldenEye documentation.
+- The [Perfect Dark PC port](https://github.com/fgsfdsfgs/perfect_dark) (Ryan Dwyer and contributors), the
+  reference architecture and the source of the `fast3d` software RSP, with the
+  [Perfect Dark decompilation](https://github.com/n64decomp/perfect_dark) behind it.
+- `port/fast3d/`, from the [Ship of Harkinian](https://github.com/HarbourMasters) / libultraship fast3d
+  (© Emill, MaikelChan; MIT, see `port/fast3d/LICENSE.txt`), which descends from
   [sm64-port](https://github.com/sm64-port/sm64-port)'s fast3d and audio mixer.
-- `port/fast3d/glad/`: OpenGL loader generated by
-  [glad](https://github.com/Dav1dde/glad) (David Herberth, MIT).
-- The decompilation toolchain: [`ido-static-recomp`](https://github.com/decompals/ido-static-recomp)
-  (Emill / decompals), [`qemu-irix`](https://github.com/n64decomp/qemu-irix) and
-  `rabbitizer` (n64decomp).
-- [SDL2](https://libsdl.org) and [zlib](https://zlib.net).
-
-**Contributors**
-
-- **dolent** (#120, #121, #122, #123), **italoarruda** (#106, #107, #108, #109),
-  **danturn** (#95 macOS, #96), **Julio C. Rocha** (#88 macOS Intel groundwork),
-  **f1zz1ec0ke** (#137 frame interpolation), **JosephAHK** (#133), and
-  **MST246** (the #125 investigation), plus everyone who filed issues.
+- **Carnivorous**'s *Mouse Injector* for 1964, the model for the GEPD-style aim mode (an independent
+  reimplementation), and **Rice** and **schibo** of the 1964 team.
+- [glad](https://github.com/Dav1dde/glad), [`ido-static-recomp`](https://github.com/decompals/ido-static-recomp),
+  [`qemu-irix`](https://github.com/n64decomp/qemu-irix), `rabbitizer`, [SDL2](https://libsdl.org),
+  [zlib](https://zlib.net), and [PySide6](https://doc.qt.io/qtforpython-6/) for the launcher.
+- The original port's contributors: dolent, italoarruda, danturn, Julio C. Rocha, f1zz1ec0ke, JosephAHK and
+  MST246, and everyone who filed issues.
 
 ## Legal
 
-This is a non-commercial fan preservation/research project, in the same
-category as the many other N64 decompilation and native-port repositories on
-GitHub. It is **not affiliated with, endorsed by, or sponsored by** Nintendo,
-Rare, Microsoft, Valve, Apple, MGM, Danjaq, EON Productions, or any rights holder in
-GoldenEye or James Bond. "GoldenEye 007", "007", "James Bond" and related
-marks belong to their respective owners; they are used here only to say which
-game this port runs. No official logos, box art, or marketing assets are used.
+A non-commercial fan project, **not affiliated with, endorsed by, or sponsored by** Nintendo, Rare,
+Microsoft, MGM, Danjaq, EON Productions, or any rights holder in GoldenEye or James Bond. "GoldenEye 007",
+"007", "James Bond" and related marks belong to their owners and are used only to say which game this runs.
 
-### What the download contains
+- **The downloads** contain the engine, the launcher (with its Python and Qt for Python runtime), the match
+  server, runtime libraries (SDL2, zlib, the MinGW and GCC runtimes; their licenses travel in the download) and
+  the one-time asset tool. They contain **no ROM and no game assets**.
+- **On your computer**, textures, audio, models, levels and text are extracted from a ROM you already own, the
+  first time the game starts. The launcher's music is recorded from that same game on your machine.
+- **Your part:** only use a ROM you dumped from a cartridge you own. Never ask for, link to or share ROMs or
+  extracted game files in issues or pull requests.
 
-- **The engine:** the `port/` layer plus the compiled decompilation.
-- **Runtime libraries:** SDL2 (and SDL3 on macOS) and zlib under the zlib
-  license, the MinGW runtime on Windows, and the GCC C++ runtime on macOS
-  (GPL-3.0 with the GCC Runtime Library Exception); their licenses travel in
-  the download.
-- **The one-time asset tool**, which reads your ROM on your machine.
-
-It contains **no ROM and no game assets of any kind**. Any build, yours or a
-release, is useless without a ROM you supply.
-
-### What happens on your computer
-
-Textures, audio, models, level data and in-game text are extracted from a ROM
-*you already own*, on *your* machine, the first time you start the game. The
-port has no network access unless you turn on the opt-in *Check for updates* option (`Game.CheckUpdates`, off by default). When on, it makes one HTTPS request per launch to GitHub's releases API to look for a newer release (GitHub sees the request and your IP, as with any web request), never downloads or installs anything, and never uploads anything.
-
-### This repository
-
-The repository is a fork of the public
-[GoldenEye 007 decompilation](https://github.com/n64decomp/007) and inherits
-its contents (see [`NOTICE`](NOTICE) for what that includes). The few
-port-specific edits inside the decompiled code are marked `#ifdef PORT`.
-
-The project mark / favicon is original *generated* art -- a generic version
-of the game's default aim cross (a circle with N/S/E/W lines crossing its
-edge), no game screenshots or logos in it.
-
-### Your part
-
-- Only use a ROM that you dumped from a cartridge you own.
-- Never ask for, link to or share ROMs or extracted game files in issues,
-  discussions or pull requests.
-
-If you are a rights holder with a concern, open an issue and it will be
-addressed.
+If you are a rights holder with a concern, open an issue and it will be addressed.
 
 ## License
 
-The original work in this repository, the port layer (`port/`), the PC build
-system, `tools_pc/`, and the documentation, is released under the MIT License;
-see [`LICENSE`](LICENSE). Everything inherited from the upstream decompilation
-is covered by [`NOTICE`](NOTICE), not by that license.
-
----
-
-*v0.6.0 · 2026-10-13 · <a href="https://github.com/jkdansereau/goldeneye-pc-port/releases">Releases</a>*
+The original work here (the port layer `port/`, the PC build system, `tools_pc/` including the launcher, match
+server and installers, and the documentation) is released under the MIT License; see [`LICENSE`](LICENSE).
+Everything inherited from the decompilation is covered by [`NOTICE`](NOTICE), not by that license.

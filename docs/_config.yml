@@ -1,12 +1,12 @@
 # GitHub Pages config. Site is served from the /docs folder on the default
 # branch (Settings -> Pages -> Deploy from a branch -> main / docs).
-title: GoldenEye 007 PC Port
+title: GoldenEye Uplink
 # Keep this SHORT (Bing SEO): jekyll-seo-tag splices it into the
 # home page <title> whenever the page title equals the site title, and the
 # long version made a ~230-char title. It also renders as the masthead
 # tagline on every page. Per-page meta/og descriptions come from each page's
 # front matter `description:` (see index.md), not from here.
-description: GoldenEye 007 (Nintendo 64, 1997) on the PC - decompiled, ported, and playable.
+description: GoldenEye 007 (Nintendo 64, 1997) online - deathmatch and co-op across PC and Mac.
 # No GitHub theme: the site uses a hand-rolled _layouts/default.html plus the
 # design in _includes/head-custom.html (the dark "amber terminal" theme: a
 # near-black starfield, a single amber accent, mono chrome over a sans body).
@@ -14,8 +14,8 @@ show_downloads: false
 
 # Canonical site location - used by jekyll-seo-tag (canonical URLs, og: tags)
 # and jekyll-sitemap (absolute URLs in sitemap.xml).
-url: https://jkdansereau.github.io
-baseurl: /goldeneye-pc-port
+url: https://joshspeakman.github.io
+baseurl: /goldeneye-uplink
 
 # Link-preview card image for jekyll-seo-tag (og:image / twitter:image).
 # Path is relative to the site root; the plugin prepends url + baseurl.
